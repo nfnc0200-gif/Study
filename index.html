@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StudySquad — تحدي المذاكرة</title>
+  <style>
+    :root {
+      --bg: #050914;
+      --panel: #0f172a;
+      --panel-2: #17233d;
+      --panel-3: #1e2d4f;
+      --border: #2b3f69;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #a855f7;
+      --success: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+
+    * { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, Arial, sans-serif; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      padding: 18px 12px;
+    }
+
+    .box {
+      max-width: 860px;
+      margin: 0 auto;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 22px;
+      border-radius: 20px;
+    }
+
+    .top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .brand h2 { margin: 0; font-size: 1.45rem; color: #7dd3fc; }
+
+    .badge {
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: #fcd34d;
+      font-size: 0.84rem;
+      font-weight: bold;
+    }
+
+    .badge.live {
+      background: rgba(16, 185, 129, 0.16);
+      border-color: rgba(16, 185, 129, 0.48);
+      color: #6ee7b7;
+    }
+
+    .live-study {
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.2);
+      border: 1px solid rgba(110, 231, 183, 0.45);
+      color: #a7f3d0;
+      font-size: 0.78rem;
+      font-weight: bold;
+      margin-right: 6px;
+    }
+
+    .hud {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+      align-items: center;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      padding: 11px;
+      border-radius: 15px;
+    }
+
+    .stats, .hud-actions, .tabs, .row-actions, .add-box {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .pill {
+      background: var(--panel-3);
+      border: 1px solid var(--border);
+      padding: 7px 11px;
+      border-radius: 10px;
+      font-size: 0.88rem;
+      font-weight: bold;
+    }
+
+    .bar-wrap {
+      background: #080d19;
+      border: 1px solid var(--border);
+      height: 14px;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 16px;
+    }
+
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--success), var(--accent), var(--accent-2));
+      transition: width 0.3s ease;
+    }
+
+    .nav-bar {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    button {
+      padding: 9px 14px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      cursor: pointer;
+      font-weight: bold;
+      font-size: 0.88rem;
+    }
+
+    button:hover { background: var(--panel-3); }
+
+    .tab-btn { background: #10192f; color: var(--muted); }
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.22);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+
+    .view { display: none; }
+    .view.active { display: block; }
+
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      padding: 12px 14px;
+      border-radius: 14px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+
+    .sub-meta {
+      display: block;
+      color: var(--muted);
+      font-size: 0.8rem;
+      margin-top: 3px;
+    }
+
+    input {
+      padding: 9px 12px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: #070c17;
+      color: var(--text);
+      font-size: 0.9rem;
+      outline: none;
+    }
+
+    .clock {
+      font-family: monospace;
+      font-size: 1rem;
+      color: #fde68a;
+      font-weight: bold;
+      background: #070c17;
+      padding: 5px 10px;
+      border-radius: 9px;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="top">
+      <div class="brand">
+        <h2>⚡ StudySquad</h2>
+        <span class="pill">الغرفة: <span id="roomLabel">SQUAD-2026</span></span>
+      </div>
+      <span id="connBadge" class="badge">وضع محلي</span>
+    </div>
+
+    <div class="hud">
+      <div class="stats">
+        <div class="pill">الاسم: <span id="meName">بطل المذاكرة</span></div>
+        <div class="pill">القلوب: <span id="hearts">❤️❤️❤️</span></div>
+        <div class="pill">النقاط: <span id="xp">0</span> XP</div>
+        <div class="pill">السلسلة: <span id="streak">0</span> 🔥</div>
+      </div>
+      <div class="hud-actions">
+        <button type="button" id="soundBtn" onclick="toggleSound()">🔊 الصوت</button>
+        <button type="button" style="background:var(--danger);color:#fff;border:none;" onclick="revive()">تجديد القلوب (-150 XP)</button>
+      </div>
+    </div>
+
+    <div class="bar-wrap"><div id="progBar" class="bar-fill"></div></div>
+
+    <div class="nav-bar">
+      <div class="tabs">
+        <button type="button" class="tab-btn active" id="btn-arena" onclick="openTab('arena')">المهام والمؤقت</button>
+        <button type="button" class="tab-btn" id="btn-dash" onclick="openTab('dash')">الداش بورد</button>
+        <button type="button" class="tab-btn" id="btn-squad" onclick="openTab('squad')">الأصدقاء والغرفة</button>
+      </div>
+      <button type="button" style="color:#fde68a;" onclick="pauseAll()">⏸ إيقاف الكل</button>
+    </div>
+
+    <div id="view-arena" class="view active">
+      <div class="add-box">
+        <input type="text" id="tInput" placeholder="اكتب مهمة..." style="flex:1;min-width:180px;" />
+        <input type="number" id="mInput" value="25" min="1" max="180" style="width:82px;" />
+        <button type="button" style="background:var(--success);color:#052e16;border:none;" onclick="addT()">+ إضافة</button>
+      </div>
+      <div id="tList"></div>
+    </div>
+
+    <div id="view-dash" class="view">
+      <h3>إحصائياتك</h3>
+      <div class="row"><span>إجمالي النقاط</span><strong id="dXp">0 XP</strong></div>
+      <div class="row"><span>المهام المكتملة</span><strong id="dDone">0</strong></div>
+      <div class="row"><span>الدقائق المنجزة</span><strong id="dMins">0 د (0 س)</strong></div>
+      <div class="row"><span>مرات انتهاء الوقت</span><strong id="dLoss">0</strong></div>
+
+      <h3>إنجاز اليوم والأسبوع</h3>
+      <div class="row"><span>اليوم</span><strong id="dToday">0 مهمة • 0 د (0 س)</strong></div>
+      <div class="row"><span>آخر 7 أيام</span><strong id="dWeek">0 مهمة • 0 د (0 س)</strong></div>
+
+      <h3>المهام المخلّصة</h3>
+      <div id="historyList"></div>
+    </div>
+
+    <div id="view-squad" class="view">
+      <h3>الغرفة والأصدقاء</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <input type="text" id="nameInput" placeholder="اكتب اسمك..." style="flex:1;min-width:170px;" />
+        <button type="button" style="background:var(--accent);color:#0f172a;border:none;" onclick="saveName()">حفظ الاسم</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+        <input type="text" id="roomInput" placeholder="كود الغرفة..." style="flex:1;min-width:170px;" />
+        <button type="button" style="background:var(--accent-2);color:#ffffff;border:none;" onclick="changeRoom()">دخول الغرفة</button>
+      </div>
+      <div id="membersList"></div>
+    </div>
+  </div>
+
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+  <script>
+    const firebaseConfig = {
+      apiKey: "AIzaSyCDW-aXh2KeiJRK9dpK7LoXO5u9ffhirJU",
+      authDomain: "study21-3e546.firebaseapp.com",
+      databaseURL: "https://study21-3e546-default-rtdb.firebaseio.com",
+      projectId: "study21-3e546",
+      storageBucket: "study21-3e546.firebasestorage.app",
+      messagingSenderId: "426889278377",
+      appId: "1:426889278377:web:63b8af48daef390515cab8",
+      measurementId: "G-S3PDXB2LW7"
+    };
+
+    const clientId = 'u_' + Math.random().toString(36).slice(2, 9);
+    let xp = 0, hearts = 3, streak = 0, doneCount = 0, minsDone = 0, lossCount = 0;
+    let soundOn = true;
+    let myName = 'بطل المذاكرة';
+    let roomCode = 'SQUAD-2026';
+    let tasks = [{ id: 1, title: 'مذاكرة أول درس', mins: 25, sec: 1500, running: false, done: false, boosted: false }];
+    let doneLog = [];
+    let members = {};
+    let db = null;
+
+    function getTodayKey() {
+      const d = new Date();
+      return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+    }
+
+    function fmtHours(m) {
+      const n = Math.max(0, Number(m || 0));
+      const h = (n / 60).toFixed(1).replace(/\.0$/, '');
+      return n + ' د (' + h + ' س)';
+    }
+
+    function playTaskSound(mode, taskId) {
+      if (!soundOn) return;
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        const ctx = new Ctx();
+        const base = 440 + ((Number(taskId) % 6) * 45);
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = mode === 'done' ? 'triangle' : mode === 'timeout' ? 'sawtooth' : 'sine';
+        osc.frequency.value = mode === 'done' ? base + 180 : mode === 'pause' ? base - 80 : mode === 'timeout' ? 220 : base;
+        gain.gain.value = 0.06;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        setTimeout(() => { osc.stop(); ctx.close(); }, mode === 'done' ? 220 : 130);
+      } catch {}
+    }
+
+    function toggleSound() {
+      soundOn = !soundOn;
+      document.getElementById('soundBtn').textContent = soundOn ? '🔊 الصوت' : '🔇 مكتوم';
+    }
+
+    function addDoneLog(item) {
+      const now = new Date();
+      const timeTxt = now.getHours() + ':' + String(now.getMinutes()).padStart(2, '0');
+      doneLog.unshift({
+        title: item.title,
+        mins: item.mins,
+        day: getTodayKey(),
+        time: timeTxt,
+        ts: Date.now()
+      });
+    }
+
+    setInterval(() => {
+      let changed = false;
+      for (const t of tasks) {
+        if (t.running && !t.done) {
+          changed = true;
+          t.sec -= 1;
+          if (t.sec <= 0) {
+            t.running = false;
+            t.sec = t.mins * 60;
+            hearts = Math.max(0, hearts - 1);
+            lossCount += 1;
+            playTaskSound('timeout', t.id);
+            if (hearts === 0) {
+              streak = 0;
+              tasks.forEach(x => { x.done = false; x.running = false; x.sec = x.mins * 60; x.boosted = false; });
+            }
+            syncPresence();
+          }
+        }
+      }
+      if (changed) {
+        renderStats();
+        renderT();
+      }
+    }, 1000);
+
+    function fmt(s) {
+      const m = Math.floor(Math.max(0, s) / 60);
+      const r = Math.max(0, s) % 60;
+      return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+    }
+
+    function openTab(name) {
+      ['arena', 'dash', 'squad'].forEach(t => {
+        document.getElementById('view-' + t).classList.toggle('active', t === name);
+        document.getElementById('btn-' + t).classList.toggle('active', t === name);
+      });
+      renderStats();
+      renderMembers();
+      renderHistory();
+    }
+
+    function addT() {
+      const inp = document.getElementById('tInput');
+      const mInp = document.getElementById('mInput');
+      const val = inp.value.trim();
+      const mins = Math.max(1, parseInt(mInp.value, 10) || 25);
+      if (!val) return;
+      const newTask = { id: Date.now(), title: val, mins, sec: mins * 60, running: false, done: false, boosted: false };
+      tasks.push(newTask);
+      inp.value = '';
+      playTaskSound('start', newTask.id);
+      renderStats();
+      renderT();
+    }
+
+    function toggleRun(id) {
+      if (hearts <= 0) return;
+      const target = tasks.find(t => t.id === id);
+      const willStart = target && !target.done && !target.running;
+      tasks.forEach(t => { t.running = (t.id === id && !t.done) ? !t.running : false; });
+      playTaskSound(willStart ? 'start' : 'pause', id);
+      renderT();
+      syncPresence();
+    }
+
+    function pauseAll() {
+      tasks.forEach(t => { t.running = false; });
+      playTaskSound('pause', 0);
+      renderT();
+      syncPresence();
+    }
+
+    function addFiveMin(id) {
+      const item = tasks.find(x => x.id === id);
+      if (!item || item.done || item.boosted) return;
+      item.sec += 5 * 60;
+      item.boosted = true;
+      playTaskSound('start', id);
+      renderT();
+    }
+
+    function finishT(id) {
+      const item = tasks.find(x => x.id === id);
+      if (!item || item.done) return;
+      item.done = true;
+      item.running = false;
+      xp += 100 + item.mins * 2;
+      doneCount += 1;
+      minsDone += item.mins;
+      if (tasks.length > 0 && tasks.every(x => x.done)) {
+        streak += 1;
+        xp += 100;
+      }
+      addDoneLog(item);
+      playTaskSound('done', id);
+      renderStats();
+      renderT();
+      renderHistory();
+      syncPresence();
+    }
+
+    function revive() {
+      if (hearts < 3 && xp >= 150) {
+        xp -= 150;
+        hearts = 3;
+        renderStats();
+        syncPresence();
+      }
+    }
+
+    function saveName() {
+      const val = document.getElementById('nameInput').value.trim();
+      if (!val) return;
+      myName = val;
+      renderStats();
+      renderMembers();
+      syncPresence();
+    }
+
+    function changeRoom() {
+      const val = document.getElementById('roomInput').value.trim().toUpperCase();
+      if (!val) return;
+      roomCode = val;
+      document.getElementById('roomInput').value = '';
+      renderStats();
+      subscribeRoom();
+    }
+
+    function cheerFriend(friendName) {
+      playTaskSound('done', 0);
+      alert('📣 تم إرسال تشجيع إلى ' + friendName + '!');
+    }
+
+    function renderHistory() {
+      const todayKey = getTodayKey();
+      const weekStart = Date.now() - 7 * 24 * 60 * 60 * 1000;
+
+      const todayItems = doneLog.filter(x => x.day === todayKey);
+      const todayMins = todayItems.reduce((s, x) => s + (x.mins || 0), 0);
+
+      const weekItems = doneLog.filter(x => (x.ts || 0) >= weekStart);
+      const weekMins = weekItems.reduce((s, x) => s + (x.mins || 0), 0);
+
+      document.getElementById('dToday').textContent = todayItems.length + ' مهمة • ' + fmtHours(todayMins);
+      document.getElementById('dWeek').textContent = weekItems.length + ' مهمة • ' + fmtHours(weekMins);
+
+      const box = document.getElementById('historyList');
+      if (!doneLog.length) {
+        box.innerHTML = '<div class="row"><span style="color:var(--muted);">لم يتم إنهاء مهام بعد.</span></div>';
+        return;
+      }
+      box.innerHTML = doneLog.map(x => `
+        <div class="row">
+          <div>
+            <strong>✅ ${x.title}</strong>
+            <small class="sub-meta">${x.day} • ${x.time}</small>
+          </div>
+          <strong>${x.mins} د</strong>
+        </div>
+      `).join('');
+    }
+
+    function renderStats() {
+      document.getElementById('meName').textContent = myName;
+      document.getElementById('roomLabel').textContent = roomCode;
+      document.getElementById('hearts').textContent = '❤️'.repeat(hearts) + '🖤'.repeat(3 - hearts);
+      document.getElementById('xp').textContent = xp;
+      document.getElementById('streak').textContent = streak;
+      document.getElementById('dXp').textContent = xp + ' XP';
+      document.getElementById('dDone').textContent = doneCount;
+      document.getElementById('dMins').textContent = fmtHours(minsDone);
+      document.getElementById('dLoss').textContent = lossCount;
+
+      const done = tasks.filter(x => x.done).length;
+      const pct = tasks.length === 0 ? 0 : Math.round((done / tasks.length) * 100);
+      document.getElementById('progBar').style.width = pct + '%';
+    }
+
+    function renderT() {
+      document.getElementById('tList').innerHTML = tasks.map(x => `
+        <div class="row">
+          <span style="${x.done ? 'text-decoration:line-through;opacity:.6' : ''}">${x.title}</span>
+          <div class="row-actions">
+            <span class="clock">${fmt(x.sec)}</span>
+            ${!x.done ? `<button type="button" style="background:var(--warn);color:#111;border:none;" onclick="toggleRun(${x.id})">${x.running ? 'إيقاف' : 'ابدأ'}</button>` : ''}
+            ${!x.done && !x.boosted ? `<button type="button" onclick="addFiveMin(${x.id})">+5 د</button>` : ''}
+            ${!x.done ? `<button type="button" style="background:var(--accent);color:#0f172a;border:none;" onclick="finishT(${x.id})">تم</button>` : '<span>✅</span>'}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderMembers() {
+      const amIStudying = tasks.some(t => t.running && !t.done);
+      const list = Object.entries(members).map(([id, m]) => ({
+        name: m.name || 'صديق',
+        xp: Number(m.xp || 0),
+        streak: Number(m.streak || 0),
+        studying: Boolean(m.studying),
+        isMe: id === clientId
+      }));
+      if (!list.some(x => x.isMe)) {
+        list.push({ name: myName, xp, streak, studying: amIStudying, isMe: true });
+      }
+      list.sort((a, b) => b.xp - a.xp);
+
+      document.getElementById('membersList').innerHTML = list.map((m, i) => `
+        <div class="row">
+          <span>
+            #${i + 1} ${m.name}${m.isMe ? ' (أنت)' : ''} • 🔥 ${m.streak}
+            ${m.studying ? '<span class="live-study">يذاكر الآن</span>' : ''}
+          </span>
+          <div class="row-actions">
+            <strong>${m.xp} XP</strong>
+            ${!m.isMe ? `<button type="button" style="background:var(--success);color:#052e16;border:none;" onclick="cheerFriend('${m.name.replace(/'/g, '')}')">📣 شجّع</button>` : ''}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function syncPresence() {
+      if (!db) return;
+      try {
+        const studying = tasks.some(t => t.running && !t.done);
+        db.ref('rooms/' + roomCode + '/members/' + clientId).set({
+          name: myName, xp, streak, hearts, studying, updatedAt: Date.now()
+        });
+      } catch {}
+    }
+
+    function subscribeRoom() {
+      if (!db) return;
+      try {
+        const ref = db.ref('rooms/' + roomCode + '/members');
+        ref.off();
+        ref.on('value', (snap) => {
+          members = snap.val() || {};
+          renderMembers();
+        });
+        syncPresence();
+      } catch {}
+    }
+
+    function initFirebase() {
+      const badge = document.getElementById('connBadge');
+      try {
+        if (typeof firebase === 'undefined') return;
+        if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+        db = firebase.database();
+        db.ref('.info/connected').on('value', (snap) => {
+          if (snap.val() === true) {
+            badge.textContent = 'متصل أونلاين (Firebase)';
+            badge.classList.add('live');
+            syncPresence();
+          } else {
+            badge.textContent = 'وضع محلي';
+            badge.classList.remove('live');
+          }
+        });
+        subscribeRoom();
+      } catch {}
+    }
+
+    renderStats();
+    renderT();
+    renderMembers();
+    renderHistory();
+    initFirebase();
+  </script>
+</body>
+</html>

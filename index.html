@@ -50,13 +50,6 @@
       border-bottom: 1px solid var(--border);
     }
 
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
     .brand h2 { margin: 0; font-size: 1.45rem; color: #7dd3fc; }
 
     .badge {
@@ -208,10 +201,7 @@
 <body>
   <div class="box">
     <div class="top">
-      <div class="brand">
-        <h2>⚡ StudySquad</h2>
-        <span class="pill">الغرفة: <span id="roomLabel">SQUAD-2026</span></span>
-      </div>
+      <h2>⚡ StudySquad</h2>
       <span id="connBadge" class="badge">وضع محلي</span>
     </div>
 
@@ -234,7 +224,7 @@
       <div class="tabs">
         <button type="button" class="tab-btn active" id="btn-arena" onclick="openTab('arena')">المهام والمؤقت</button>
         <button type="button" class="tab-btn" id="btn-dash" onclick="openTab('dash')">الداش بورد</button>
-        <button type="button" class="tab-btn" id="btn-squad" onclick="openTab('squad')">الأصدقاء والغرفة</button>
+        <button type="button" class="tab-btn" id="btn-squad" onclick="openTab('squad')">الأصدقاء</button>
       </div>
       <button type="button" style="color:#fde68a;" onclick="pauseAll()">⏸ إيقاف الكل</button>
     </div>
@@ -264,14 +254,10 @@
     </div>
 
     <div id="view-squad" class="view">
-      <h3>الغرفة والأصدقاء</h3>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+      <h3>اسمك والأصدقاء</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
         <input type="text" id="nameInput" placeholder="اكتب اسمك..." style="flex:1;min-width:170px;" />
         <button type="button" style="background:var(--accent);color:#0f172a;border:none;" onclick="saveName()">حفظ الاسم</button>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
-        <input type="text" id="roomInput" placeholder="كود الغرفة..." style="flex:1;min-width:170px;" />
-        <button type="button" style="background:var(--accent-2);color:#ffffff;border:none;" onclick="changeRoom()">دخول الغرفة</button>
       </div>
       <div id="membersList"></div>
     </div>
@@ -291,15 +277,40 @@
       measurementId: "G-S3PDXB2LW7"
     };
 
-    const clientId = 'u_' + Math.random().toString(36).slice(2, 9);
-    let xp = 0, hearts = 3, streak = 0, doneCount = 0, minsDone = 0, lossCount = 0;
-    let soundOn = true;
-    let myName = 'بطل المذاكرة';
-    let roomCode = 'SQUAD-2026';
-    let tasks = [{ id: 1, title: 'مذاكرة أول درس', mins: 25, sec: 1500, running: false, done: false, boosted: false }];
-    let doneLog = [];
+    const STORE_KEY = 'studysquad_v2';
+    const GLOBAL_ROOM = 'PUBLIC_SQUAD';
+
+    let saved = {};
+    try {
+      saved = JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {};
+    } catch {
+      saved = {};
+    }
+
+    const clientId = saved.clientId || ('u_' + Math.random().toString(36).slice(2, 9));
+    let xp = Number(saved.xp || 0);
+    let hearts = saved.hearts !== undefined ? Number(saved.hearts) : 3;
+    let streak = Number(saved.streak || 0);
+    let doneCount = Number(saved.doneCount || 0);
+    let minsDone = Number(saved.minsDone || 0);
+    let lossCount = Number(saved.lossCount || 0);
+    let soundOn = saved.soundOn !== undefined ? Boolean(saved.soundOn) : true;
+    let myName = saved.myName || 'بطل المذاكرة';
+    let tasks = Array.isArray(saved.tasks) && saved.tasks.length
+      ? saved.tasks.map(t => ({ ...t, running: false }))
+      : [{ id: 1, title: 'مذاكرة أول درس', mins: 25, sec: 1500, running: false, done: false, boosted: false }];
+    let doneLog = Array.isArray(saved.doneLog) ? saved.doneLog : [];
     let members = {};
     let db = null;
+
+    function persist() {
+      try {
+        localStorage.setItem(STORE_KEY, JSON.stringify({
+          clientId, xp, hearts, streak, doneCount, minsDone, lossCount,
+          soundOn, myName, tasks, doneLog: doneLog.slice(0, 100)
+        }));
+      } catch {}
+    }
 
     function getTodayKey() {
       const d = new Date();
@@ -334,6 +345,7 @@
     function toggleSound() {
       soundOn = !soundOn;
       document.getElementById('soundBtn').textContent = soundOn ? '🔊 الصوت' : '🔇 مكتوم';
+      persist();
     }
 
     function addDoneLog(item) {
@@ -346,6 +358,7 @@
         time: timeTxt,
         ts: Date.now()
       });
+      persist();
     }
 
     setInterval(() => {
@@ -369,6 +382,7 @@
         }
       }
       if (changed) {
+        persist();
         renderStats();
         renderT();
       }
@@ -399,6 +413,7 @@
       const newTask = { id: Date.now(), title: val, mins, sec: mins * 60, running: false, done: false, boosted: false };
       tasks.push(newTask);
       inp.value = '';
+      persist();
       playTaskSound('start', newTask.id);
       renderStats();
       renderT();
@@ -409,6 +424,7 @@
       const target = tasks.find(t => t.id === id);
       const willStart = target && !target.done && !target.running;
       tasks.forEach(t => { t.running = (t.id === id && !t.done) ? !t.running : false; });
+      persist();
       playTaskSound(willStart ? 'start' : 'pause', id);
       renderT();
       syncPresence();
@@ -416,6 +432,7 @@
 
     function pauseAll() {
       tasks.forEach(t => { t.running = false; });
+      persist();
       playTaskSound('pause', 0);
       renderT();
       syncPresence();
@@ -426,6 +443,7 @@
       if (!item || item.done || item.boosted) return;
       item.sec += 5 * 60;
       item.boosted = true;
+      persist();
       playTaskSound('start', id);
       renderT();
     }
@@ -443,6 +461,7 @@
         xp += 100;
       }
       addDoneLog(item);
+      persist();
       playTaskSound('done', id);
       renderStats();
       renderT();
@@ -454,6 +473,7 @@
       if (hearts < 3 && xp >= 150) {
         xp -= 150;
         hearts = 3;
+        persist();
         renderStats();
         syncPresence();
       }
@@ -463,18 +483,10 @@
       const val = document.getElementById('nameInput').value.trim();
       if (!val) return;
       myName = val;
+      persist();
       renderStats();
       renderMembers();
       syncPresence();
-    }
-
-    function changeRoom() {
-      const val = document.getElementById('roomInput').value.trim().toUpperCase();
-      if (!val) return;
-      roomCode = val;
-      document.getElementById('roomInput').value = '';
-      renderStats();
-      subscribeRoom();
     }
 
     function cheerFriend(friendName) {
@@ -513,7 +525,7 @@
 
     function renderStats() {
       document.getElementById('meName').textContent = myName;
-      document.getElementById('roomLabel').textContent = roomCode;
+      document.getElementById('soundBtn').textContent = soundOn ? '🔊 الصوت' : '🔇 مكتوم';
       document.getElementById('hearts').textContent = '❤️'.repeat(hearts) + '🖤'.repeat(3 - hearts);
       document.getElementById('xp').textContent = xp;
       document.getElementById('streak').textContent = streak;
@@ -573,22 +585,9 @@
       if (!db) return;
       try {
         const studying = tasks.some(t => t.running && !t.done);
-        db.ref('rooms/' + roomCode + '/members/' + clientId).set({
+        db.ref('rooms/' + GLOBAL_ROOM + '/members/' + clientId).set({
           name: myName, xp, streak, hearts, studying, updatedAt: Date.now()
         });
-      } catch {}
-    }
-
-    function subscribeRoom() {
-      if (!db) return;
-      try {
-        const ref = db.ref('rooms/' + roomCode + '/members');
-        ref.off();
-        ref.on('value', (snap) => {
-          members = snap.val() || {};
-          renderMembers();
-        });
-        syncPresence();
       } catch {}
     }
 
@@ -608,7 +607,11 @@
             badge.classList.remove('live');
           }
         });
-        subscribeRoom();
+        db.ref('rooms/' + GLOBAL_ROOM + '/members').on('value', (snap) => {
+          members = snap.val() || {};
+          renderMembers();
+        });
+        syncPresence();
       } catch {}
     }
 

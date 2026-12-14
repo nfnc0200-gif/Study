@@ -1320,7 +1320,8 @@
       function calculatePointsForMinutes(mins) {
         const cleanMins = Math.max(0, Number(mins) || 0);
         if (cleanMins <= 0) return 0;
-        return Math.max(1, Math.round((cleanMins * 50) / 60));
+        const raw = (cleanMins * 50) / 60;
+        return Math.round(raw * 100) / 100;
       }
 
       function formatLocalDateISO(date = new Date()) {
@@ -2893,6 +2894,36 @@
       }
 
       let lastAppliedSyncPulseId = null;
+      const REWARDED_SPRINTS_KEY = "mozakra_rewarded_sprints_v1_" + myUid;
+
+      function hasAlreadyRewardedSprint(sprintId) {
+        if (!sprintId) return true;
+        if (lastRewardedSprintId === sprintId) return true;
+        try {
+          const arr = JSON.parse(localStorage.getItem(REWARDED_SPRINTS_KEY) || "[]");
+          return Array.isArray(arr) && arr.includes(sprintId);
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function markSprintAsRewarded(sprintId) {
+        if (!sprintId) return;
+        lastRewardedSprintId = sprintId;
+        try {
+          const arr = JSON.parse(localStorage.getItem(REWARDED_SPRINTS_KEY) || "[]");
+          const list = Array.isArray(arr) ? arr : [];
+          if (!list.includes(sprintId)) {
+            list.push(sprintId);
+            localStorage.setItem(REWARDED_SPRINTS_KEY, JSON.stringify(list.slice(-50)));
+          }
+        } catch (_) {}
+      }
+
+      function isUserOpenAndPresentNow() {
+        const visible = typeof document.visibilityState === "string" ? document.visibilityState === "visible" : true;
+        return Boolean(!isPageClosing && visible);
+      }
 
       function handleIncomingSprintState(incomingSprint) {
         const prevSprintId = activeSprint?.id || null;
@@ -2900,6 +2931,31 @@
         const prevSyncPulseId = activeSprint?.syncPulseId || null;
         activeSprint = incomingSprint || null;
         renderSprintBanner();
+
+        // إذا تم إيقاف التحدي مؤقتاً أو إلغاؤه، نوقف المؤقت الجماعي المحلي فوراً ولا نمنح نقاطاً
+        if (
+          incomingSprint &&
+          (incomingSprint.status === "paused" || incomingSprint.status === "cancelled" || incomingSprint.status === "failed") &&
+          !soloPriorityMode &&
+          !openSessionMode &&
+          isRunning
+        ) {
+          clearInterval(timerId);
+          isRunning = false;
+          startPauseBtn.textContent = "تشغيل";
+          timerStatusPill.className = incomingSprint.status === "paused" ? "pill warn" : "pill danger";
+          timerStatusPill.textContent = incomingSprint.status === "paused" ? "⏸️ التحدي الجماعي متوقف مؤقتاً" : "❌ تم إلغاء التحدي الجماعي";
+          if (incomingSprint.status !== "paused") {
+            currentSprintParticipation = null;
+            lastAutoStartedSprintId = null;
+          }
+          return;
+        }
+
+        // إذا كان المستخدم غير فاتح للصفحة حالياً، لا نسجله كمشارك ولا نبدأ له التحدي
+        if (!isUserOpenAndPresentNow()) {
+          return;
+        }
 
         if (
           incomingSprint &&
@@ -2926,18 +2982,21 @@
           (incomingSprint.id !== prevSprintId || prevStatus !== "active") &&
           lastAutoStartedSprintId !== incomingSprint.id
         ) {
-          lastAutoStartedSprintId = incomingSprint.id;
           if (soloPriorityMode) {
             showToast(`⚡ بدأ تحدٍ جماعي في الغرفة — مؤقتك "لوحدي" مستمر بأولوية قصوى`);
           } else {
+            lastAutoStartedSprintId = incomingSprint.id;
             engageSharedSprintForMe(incomingSprint, false);
           }
         } else if (
           incomingSprint &&
           incomingSprint.status === "completed" &&
           incomingSprint.id &&
-          lastRewardedSprintId !== incomingSprint.id &&
-          (lastAutoStartedSprintId === incomingSprint.id || incomingSprint.startedByUid === myUid)
+          !hasAlreadyRewardedSprint(incomingSprint.id) &&
+          !soloPriorityMode &&
+          currentSprintParticipation &&
+          currentSprintParticipation.sprintId === incomingSprint.id &&
+          lastAutoStartedSprintId === incomingSprint.id
         ) {
           awardSharedSprintCompletionToMe(incomingSprint);
         }
@@ -2995,7 +3054,13 @@
             }
 
             if (roomData.active_sprint !== undefined) {
-              handleIncomingSprintState(roomData.active_sprint || null);
+              const sp = roomData.active_sprint || null;
+              if (sp && sp.status === "active" && getRemainingSprintSeconds(sp) <= 0) {
+                const completedSp = { ...sp, status: "completed", finishedAt: Number(sp.endAt) || Date.now() };
+                handleIncomingSprintState(completedSp);
+              } else {
+                handleIncomingSprintState(sp);
+              }
             }
 
             if (roomData.feed && typeof roomData.feed === "object") {
@@ -3136,6 +3201,16 @@
       function markUserOfflineAutomatically() {
         if (isPageClosing) return;
         isPageClosing = true;
+        // إذا كان هناك تحدٍ جماعي شغال والعضو قفل الصفحة أو خرج منها، نوقف مشاركته في التحدي عشان مياخدش نقاط وهو مش فاتح
+        if (!soloPriorityMode && activeSprint && activeSprint.status === "active" && currentSprintParticipation) {
+          currentSprintParticipation = null;
+          lastAutoStartedSprintId = null;
+          if (isRunning) {
+            clearInterval(timerId);
+            isRunning = false;
+            startPauseBtn.textContent = "تشغيل";
+          }
+        }
         if (heartbeatTimer) {
           clearInterval(heartbeatTimer);
           heartbeatTimer = null;
@@ -3621,24 +3696,49 @@
       }
 
       function awardSharedSprintCompletionToMe(sprintObj) {
-        if (!sprintObj || !sprintObj.id || lastRewardedSprintId === sprintObj.id) return;
-        const currentlyOnline = !isPageClosing && document.visibilityState !== "hidden";
-        if (!currentlyOnline) return;
-        const wasEngagedHere = (lastAutoStartedSprintId === sprintObj.id) || (currentSprintParticipation && currentSprintParticipation.sprintId === sprintObj.id);
-        if (!wasEngagedHere) return;
-        lastRewardedSprintId = sprintObj.id;
+        if (!sprintObj || !sprintObj.id || hasAlreadyRewardedSprint(sprintObj.id)) return;
+
+        // 1. من لم يكن فاتحاً للصفحة وقت التحدي الجماعي لا يأخذ أي نقاط
+        if (!isUserOpenAndPresentNow()) {
+          currentSprintParticipation = null;
+          lastAutoStartedSprintId = null;
+          return;
+        }
+
+        // 2. من فعّل وضع "مؤقت لوحدي" لا يأخذ مكافأة التحدي الجماعي
+        if (soloPriorityMode) {
+          currentSprintParticipation = null;
+          lastAutoStartedSprintId = null;
+          return;
+        }
+
+        // 3. يجب أن يكون العضو قد شارك فعلياً أثناء نشاط التحدي (وليس مجرد منشئ التحدي وهو غير فاتح)
+        const participation =
+          currentSprintParticipation && currentSprintParticipation.sprintId === sprintObj.id
+            ? currentSprintParticipation
+            : null;
+        if (!participation || lastAutoStartedSprintId !== sprintObj.id) {
+          currentSprintParticipation = null;
+          return;
+        }
 
         const fullSprintMins = Math.max(1, Math.min(240, Number(sprintObj.durationMins) || 60));
         const sprintStartedAt = Number(sprintObj.startedAt) || Date.now();
         const sprintEndAt = Number(sprintObj.endAt) || Number(sprintObj.finishedAt) || Date.now();
         const effectiveFinishAt = Math.min(Date.now(), sprintEndAt);
-
-        const participation =
-          currentSprintParticipation && currentSprintParticipation.sprintId === sprintObj.id
-            ? currentSprintParticipation
-            : { sprintId: sprintObj.id, joinedAt: sprintStartedAt, joinedRemainingSecs: fullSprintMins * 60, joinedLate: false };
-
         const joinedAtMs = Number(participation.joinedAt) || sprintStartedAt;
+
+        // تحقق أن وقت حضوره الفعلي لا يقل عن 30 ثانية (أو 50% للتحديات القصيرة جداً مثل دقيقة واحدة)
+        const minRequiredPresenceMs = Math.min(30000, Math.floor(fullSprintMins * 60 * 1000 * 0.5));
+        const actualPresenceMs = Math.max(0, effectiveFinishAt - joinedAtMs);
+        if (actualPresenceMs < minRequiredPresenceMs) {
+          currentSprintParticipation = null;
+          lastAutoStartedSprintId = null;
+          return;
+        }
+
+        markSprintAsRewarded(sprintObj.id);
+
         const isLateJoiner = Boolean(
           participation.joinedLate || (joinedAtMs - sprintStartedAt) > 15000
         );
@@ -3651,15 +3751,15 @@
           const participatedSecs = Math.max(0, joinedRemSecs - currentRemSecs);
           const actualMins = participatedSecs > 0
             ? Math.max(1, Math.min(fullSprintMins, Math.round(participatedSecs / 60)))
-            : Math.max(1, Math.min(fullSprintMins, Math.round(Math.max(1000, effectiveFinishAt - joinedAtMs) / 60000)));
+            : Math.max(1, Math.min(fullSprintMins, Math.round(actualPresenceMs / 60000)));
 
           const timePoints = calculatePointsForMinutes(actualMins);
-          const proportionalJoinBonus = Math.max(5, Math.round((actualMins / Math.max(1, fullSprintMins)) * 20));
-          const totalLatePoints = timePoints + proportionalJoinBonus;
+          const proportionalJoinBonus = Math.round(((actualMins / Math.max(1, fullSprintMins)) * 40) * 100) / 100;
+          const totalLatePoints = Math.round((timePoints + proportionalJoinBonus) * 100) / 100;
 
           addStudyMinutes(
             actualMins,
-            `مشاركة متأخرة في التحدي الجماعي (${actualMins} دقيقة فعلية • ${timePoints} نقطة وقت + ${proportionalJoinBonus} مكافأة دخول متناسب)`,
+            `مشاركة متأخرة في التحدي الجماعي (${actualMins} دقيقة فعلية • ${timePoints} نقطة وقت + ${proportionalJoinBonus} مكافأة مشاركة)`,
             {
               type: "session",
               tag: "Live",
@@ -3674,9 +3774,10 @@
         }
 
         const bonus = 40;
-        const earnedPts = calculatePointsForMinutes(fullSprintMins) + bonus;
+        const baseTimePts = calculatePointsForMinutes(fullSprintMins);
+        const earnedPts = Math.round((baseTimePts + bonus) * 100) / 100;
         state.sprintWins = (Number(state.sprintWins) || 0) + 1;
-        addStudyMinutes(fullSprintMins, `إتمام التحدي الجماعي (${fullSprintMins} د) + فوز (+${bonus} نقطة)`, {
+        addStudyMinutes(fullSprintMins, `إتمام التحدي الجماعي (${fullSprintMins} د = ${baseTimePts} ن) + فوز (+${bonus} نقطة)`, {
           type: "session",
           tag: "Live",
           customPoints: earnedPts
@@ -3800,21 +3901,32 @@
               !soloPriorityMode &&
               activeSprint &&
               activeSprint.status === "active" &&
+              activeSprint.id &&
+              currentSprintParticipation &&
+              currentSprintParticipation.sprintId === activeSprint.id &&
               Number(activeSprint.durationMins) === doneMins
             );
             if (isSharedSprint) {
               const winObj = {
                 ...activeSprint,
-                id: activeSprint.id || ("sp_" + Date.now()),
                 status: "completed",
                 winnerName: state.profile.name,
                 finishedAt: Date.now()
               };
               activeSprint = winObj;
               renderSprintBanner();
-              writeSprintToFirebase(winObj);
+              // تحديث حالة اكتمال التحدي في الغرفة ليراها الحاضرون فقط
+              if (dbSprintRef) {
+                dbSprintRef.set(winObj).catch(() => {});
+              } else {
+                fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/active_sprint`), {
+                  method: "PUT",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(winObj)
+                }).catch(() => {});
+              }
               playCheerSound("hype");
-              pushRoomEvent(`👑 انتهى التحدي الجماعي (${doneMins} د) واحتُسبت النقاط +40 نقطة إضافية للجميع!`, "sprint_win");
+              pushRoomEvent(`👑 انتهى التحدي الجماعي (${doneMins} د) واحتُسبت النقاط للحاضرين فقط!`, "sprint_win");
               awardSharedSprintCompletionToMe(winObj);
               return;
             }
@@ -3835,8 +3947,10 @@
       function engageSharedSprintForMe(sprintObj, showNotify = true) {
         if (!sprintObj || sprintObj.status !== "active") return;
         if (soloPriorityMode) return;
+        if (!isUserOpenAndPresentNow()) return;
         const remSecs = getRemainingSprintSeconds(sprintObj);
         if (remSecs <= 0) return;
+        lastAutoStartedSprintId = sprintObj.id;
 
         const nowMs = Date.now();
         const sprintStartMs = Number(sprintObj.startedAt) || nowMs;
@@ -4197,7 +4311,7 @@
           if (syncMembersBtn) syncMembersBtn.disabled = true;
           if (pauseBtn) pauseBtn.disabled = true;
           if (cancelBtn) cancelBtn.disabled = true;
-          el.textContent = "لا يوجد تحدٍ نشط الآن — يبدأ عند الجميع تلقائياً وعند انتهائه تُحتسب النقاط والإضافات للجميع!";
+          el.textContent = "لا يوجد تحدٍ نشط الآن — يبدأ عند المتواجدين تلقائياً وعند انتهائه تُحتسب النقاط للحاضرين فقط!";
           applyChallengeHostLockUI();
           return;
         }
@@ -4211,7 +4325,7 @@
             const mm = String(Math.floor(rem / 60)).padStart(2, "0");
             const ss = String(rem % 60).padStart(2, "0");
             if (cdEl) cdEl.textContent = `⏳ متبقي التحدي: ${mm}:${ss}`;
-            el.innerHTML = `<span class="pill ok">تحدٍ نشط عند الجميع: ${Number(activeSprint.durationMins)} دقيقة</span> بدأه <strong>${escapeHtml(activeSprint.startedBy || "")}</strong> — عند الانتهاء تُحتسب النقاط +40 نقطة للجميع.`;
+            el.innerHTML = `<span class="pill ok">تحدٍ نشط للمتواجدين: ${Number(activeSprint.durationMins)} دقيقة</span> بدأه <strong>${escapeHtml(activeSprint.startedBy || "")}</strong> — عند الانتهاء تُحتسب النقاط +40 نقطة للحاضرين فقط.`;
           };
           updateCountdownLabel();
           if (box) box.style.display = "flex";
@@ -4523,7 +4637,7 @@
         document.getElementById("weeklyHoursBadge").textContent = `${weekHours} ساعة هذا الأسبوع`;
         document.getElementById("statWeeklyHours").textContent = `${weekHours} س`;
         document.getElementById("statWeeklyAch").textContent = String(weekAchCount);
-        document.getElementById("statMyPoints").textContent = String(state.points);
+        document.getElementById("statMyPoints").textContent = String(Math.round((Number(state.points) || 0) * 100) / 100);
 
         const cmpEl = document.getElementById("statPeriodCompare");
         const numDiff = Number(diffHrs);
@@ -5803,7 +5917,7 @@
                     </div>
                   </div>
                   <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;">
-                    <div class="leader-pts">${Number(m.points) || 0} نقطة</div>
+                    <div class="leader-pts">${Math.round((Number(m.points) || 0) * 100) / 100} نقطة</div>
                     ${!isMe ? `<button type="button" class="btn btn-sm btn-good nudge-btn" data-nudge-name="${escapeHtml(m.name || "بطل")}">👏 شجّع</button>` : ""}
                   </div>
                 </div>

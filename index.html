@@ -1210,7 +1210,9 @@
     (function () {
       "use strict";
 
-      // إعدادات الاتصال بـ Firebase Realtime Database
+      /* =====================================================================
+         1. إعدادات قاعدة البيانات والثوابت والمفاتيح
+         ===================================================================== */
       const FIREBASE_CONFIG = {
         apiKey: "AIzaSyDavGnBlkGheavWFzNNJnIbG3yG7WLplAQ",
         authDomain: "study-8d138.firebaseapp.com",
@@ -1268,6 +1270,44 @@
       let cloudUserStateHydrated = false;
       let adminLedgerCache = null;
 
+      /* =====================================================================
+         2. دوال المساعدة الزمنية والحسابية
+         ===================================================================== */
+      function calculatePointsForMinutes(mins) {
+        const cleanMins = Math.max(0, Number(mins) || 0);
+        if (cleanMins <= 0) return 0;
+        const raw = (cleanMins * 50) / 60;
+        return Math.round(raw * 100) / 100;
+      }
+
+      function formatLocalDateISO(date = new Date()) {
+        const y = date.getFullYear();
+        const m = String(date.getMonth() + 1).padStart(2, "0");
+        const d = String(date.getDate()).padStart(2, "0");
+        return `${y}-${m}-${d}`;
+      }
+
+      function getWeekStartISO(date = new Date()) {
+        const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+        const diff = (d.getDay() + 1) % 7;
+        d.setDate(d.getDate() - diff);
+        return formatLocalDateISO(d);
+      }
+
+      function todayISO() {
+        return formatLocalDateISO(new Date());
+      }
+
+      function getResetEpochMarker() {
+        return Number(localStorage.getItem(RESET_EPOCH_PREFIX + myUid) || "0") || 0;
+      }
+
+      function stampResetEpochMarker(ts = Date.now()) {
+        const cleanTs = Math.max(getResetEpochMarker(), Number(ts) || Date.now());
+        localStorage.setItem(RESET_EPOCH_PREFIX + myUid, String(cleanTs));
+        return cleanTs;
+      }
+
       function loadAdminLedgerCache() {
         if (adminLedgerCache && typeof adminLedgerCache === "object") return adminLedgerCache;
         try {
@@ -1296,57 +1336,25 @@
 
         const dPts = Number(deltaPoints) || 0;
         const dMins = Number(deltaMinutes) || 0;
-        const nextLedgerEntry = {
+        ledger[targetUid] = {
           netPointsDelta: Math.round(((Number(prev.netPointsDelta) || 0) + dPts) * 100) / 100,
           netMinutesDelta: Math.round((Number(prev.netMinutesDelta) || 0) + dMins),
           lastCmdId: cmdId || prev.lastCmdId || "",
           lastReason: reasonText || prev.lastReason || "",
           updatedAt: Date.now()
         };
-        ledger[targetUid] = nextLedgerEntry;
         saveAdminLedgerCache(ledger);
       }
 
-      function getResetEpochMarker() {
-        return Number(localStorage.getItem(RESET_EPOCH_PREFIX + myUid) || "0") || 0;
-      }
-
-      function stampResetEpochMarker(ts = Date.now()) {
-        const cleanTs = Math.max(getResetEpochMarker(), Number(ts) || Date.now());
-        localStorage.setItem(RESET_EPOCH_PREFIX + myUid, String(cleanTs));
-        return cleanTs;
-      }
-
-      function calculatePointsForMinutes(mins) {
-        const cleanMins = Math.max(0, Number(mins) || 0);
-        if (cleanMins <= 0) return 0;
-        const raw = (cleanMins * 50) / 60;
-        return Math.round(raw * 100) / 100;
-      }
-
-      function formatLocalDateISO(date = new Date()) {
-        const y = date.getFullYear();
-        const m = String(date.getMonth() + 1).padStart(2, "0");
-        const d = String(date.getDate()).padStart(2, "0");
-        return `${y}-${m}-${d}`;
-      }
-
-      function getWeekStartISO(date = new Date()) {
-        const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-        const diff = (d.getDay() + 1) % 7;
-        d.setDate(d.getDate() - diff);
-        return formatLocalDateISO(d);
-      }
-
-      function todayISO() {
-        return formatLocalDateISO(new Date());
-      }
-
+      /* =====================================================================
+         3. الحالة الافتراضية وتطبيع المهام والمواد والمحاضرات
+         ===================================================================== */
       function defaultState() {
         return {
           weekStart: getWeekStartISO(),
           resetEpoch: getResetEpochMarker(),
           adminAdjustVersion: 0,
+          lastModifiedAt: Date.now(),
           goals: {
             dailyHours: 3,
             weeklyHours: 20
@@ -1389,6 +1397,66 @@
         };
       }
 
+      function normalizeTaskList(rawTasks) {
+        if (!Array.isArray(rawTasks)) return [];
+        const seen = new Set();
+        const cleaned = [];
+        for (const item of rawTasks) {
+          if (!item || typeof item !== "object") continue;
+          const id = String(item.id || "").trim();
+          const title = String(item.title || "").trim();
+          if (!id || !title || seen.has(id)) continue;
+          seen.add(id);
+          cleaned.push({
+            id,
+            title,
+            done: Boolean(item.done)
+          });
+        }
+        return cleaned;
+      }
+
+      function normalizeSubjectList(rawSubjects) {
+        if (!Array.isArray(rawSubjects)) return [];
+        const seenSubs = new Set();
+        const cleanedSubs = [];
+        for (const sub of rawSubjects) {
+          if (!sub || typeof sub !== "object") continue;
+          const sid = String(sub.id || "").trim();
+          const name = String(sub.name || "").trim();
+          if (!sid || !name || seenSubs.has(sid)) continue;
+          seenSubs.add(sid);
+
+          const seenLecs = new Set();
+          const cleanedLecs = [];
+          if (Array.isArray(sub.lectures)) {
+            for (const lec of sub.lectures) {
+              if (!lec || typeof lec !== "object") continue;
+              const lid = String(lec.id || "").trim();
+              const ltitle = String(lec.title || "").trim();
+              if (!lid || !ltitle || seenLecs.has(lid)) continue;
+              seenLecs.add(lid);
+              const chunks = Array.isArray(lec.chunks) && lec.chunks.length > 0
+                ? lec.chunks.map((c) => Boolean(c))
+                : [Boolean(lec.done)];
+              cleanedLecs.push({
+                id: lid,
+                title: ltitle,
+                done: Boolean(lec.done) || chunks.every(Boolean),
+                chunks
+              });
+            }
+          }
+
+          cleanedSubs.push({
+            id: sid,
+            name,
+            lectures: cleanedLecs
+          });
+        }
+        return cleanedSubs;
+      }
+
       function scoreUserSnapshot(snap) {
         if (!snap || typeof snap !== "object") return -1;
         let score = 0;
@@ -1415,10 +1483,14 @@
         const hasCustomName = typeof p.profile?.name === "string" && p.profile.name.trim().length > 0;
         const hasCustomTopic = typeof p.profile?.currentTopic === "string";
 
+        const hasExplicitTasks = Array.isArray(p.tasks);
+        const hasExplicitSubjects = Array.isArray(p.subjects);
+
         return {
           weekStart: typeof p.weekStart === "string" && p.weekStart ? p.weekStart : base.weekStart,
           resetEpoch: ignoreResetEpochFilter ? 0 : Math.max(Number(p.resetEpoch) || 0, Number(base.resetEpoch) || 0),
           adminAdjustVersion: Math.max(Number(p.adminAdjustVersion) || 0, Number(base.adminAdjustVersion) || 0),
+          lastModifiedAt: Math.max(Number(p.lastModifiedAt) || 0, Number(p.updatedAt) || 0, Number(base.lastModifiedAt) || 0),
           goals: {
             dailyHours: Number.isFinite(parsedDailyGoal) && parsedDailyGoal >= 0.5 && parsedDailyGoal <= 24 ? parsedDailyGoal : base.goals.dailyHours,
             weeklyHours: Number.isFinite(parsedWeeklyGoal) && parsedWeeklyGoal >= 1 && parsedWeeklyGoal <= 120 ? parsedWeeklyGoal : base.goals.weeklyHours
@@ -1441,12 +1513,15 @@
           lecturesAchievementsLog: Array.isArray(p.lecturesAchievementsLog) ? [...p.lecturesAchievementsLog] : [],
           pastWeeks: Array.isArray(p.pastWeeks) ? [...p.pastWeeks] : [],
           spacedReviews: Array.isArray(p.spacedReviews) ? [...p.spacedReviews] : [],
-          tasks: Array.isArray(p.tasks) ? [...p.tasks] : [...base.tasks],
-          subjects: Array.isArray(p.subjects) ? [...p.subjects] : [...base.subjects],
+          tasks: hasExplicitTasks ? normalizeTaskList(p.tasks) : [...base.tasks],
+          subjects: hasExplicitSubjects ? normalizeSubjectList(p.subjects) : [...base.subjects],
           winWall: Array.isArray(p.winWall) ? [...p.winWall] : [...base.winWall]
         };
       }
 
+      /* =====================================================================
+         4. دمج اللقطات باحترام أحدث تعديل (حتى لا ترجع المهام والمحاضرات المحذوفة)
+         ===================================================================== */
       function mergeSnapshotsPreservingBest(primaryObj, secondaryObj, base) {
         const a = normalizeSnapshot(primaryObj || {}, base);
         const b = normalizeSnapshot(secondaryObj || {}, base);
@@ -1462,6 +1537,9 @@
         const verB = Number(b.adminAdjustVersion) || 0;
         const hasAuthoritativeAdminVersion = Math.max(verA, verB) > 0;
 
+        const modA = Number(a.lastModifiedAt) || 0;
+        const modB = Number(b.lastModifiedAt) || 0;
+
         let dominant = a;
         let secondary = b;
 
@@ -1474,6 +1552,9 @@
         } else if (hasAuthoritativeAdminVersion && verA !== verB) {
           dominant = verB > verA ? b : a;
           secondary = verB > verA ? a : b;
+        } else if (modA > 0 || modB > 0) {
+          dominant = modB > modA ? b : a;
+          secondary = modB > modA ? a : b;
         } else {
           const aScore = scoreUserSnapshot(primaryObj);
           const bScore = scoreUserSnapshot(secondaryObj);
@@ -1512,10 +1593,15 @@
         const dominantDailyDefault = Number(dominant.goals?.dailyHours) === 3 && Number(secondary.goals?.dailyHours) !== 3;
         const dominantWeeklyDefault = Number(dominant.goals?.weeklyHours) === 20 && Number(secondary.goals?.weeklyHours) !== 20;
 
+        // نعتمد قائمة المهام والمواد من النسخة الأحدث زمنياً بشكل مباشر حتى لا تعود العناصر المحذوفة
+        const chosenTasks = Array.isArray(dominant.tasks) ? dominant.tasks : (Array.isArray(secondary.tasks) ? secondary.tasks : []);
+        const chosenSubjects = Array.isArray(dominant.subjects) ? dominant.subjects : (Array.isArray(secondary.subjects) ? secondary.subjects : []);
+
         return {
           weekStart: dominant.weekStart || secondary.weekStart || base.weekStart,
           resetEpoch: effectiveEpoch,
           adminAdjustVersion: Math.max(verA, verB),
+          lastModifiedAt: Math.max(modA, modB),
           goals: {
             dailyHours: dominantDailyDefault ? secondary.goals.dailyHours : dominant.goals.dailyHours,
             weeklyHours: dominantWeeklyDefault ? secondary.goals.weeklyHours : dominant.goals.weeklyHours
@@ -1538,8 +1624,8 @@
           lecturesAchievementsLog: allowWeeklyAdditiveMerge ? dedupeById(dominant.lecturesAchievementsLog, secondary.lecturesAchievementsLog) : dominant.lecturesAchievementsLog,
           pastWeeks: dedupeById(dominant.pastWeeks, secondary.pastWeeks),
           spacedReviews: dedupeById(dominant.spacedReviews, secondary.spacedReviews),
-          tasks: dominant.tasks.length >= secondary.tasks.length ? dominant.tasks : secondary.tasks,
-          subjects: dominant.subjects.length >= secondary.subjects.length ? dominant.subjects : secondary.subjects,
+          tasks: chosenTasks,
+          subjects: chosenSubjects,
           winWall: dedupeById(dominant.winWall, secondary.winWall)
         };
       }
@@ -1559,11 +1645,11 @@
           const k = localStorage.key(i);
           if (!k) continue;
           if (
-            k.startsWith("mozakra_state_") ||
-            k.startsWith(LAST_GOOD_STATE_PREFIX) ||
-            k.startsWith(MANUAL_BACKUP_SNAPSHOT_PREFIX) ||
-            k.startsWith(PRE_RESET_SNAPSHOT_PREFIX) ||
-            k.startsWith(PRE_EDIT_SNAPSHOT_PREFIX)
+            k.startsWith("mozakra_state_" + myUid) ||
+            k.startsWith(LAST_GOOD_STATE_PREFIX + myUid) ||
+            k.startsWith(MANUAL_BACKUP_SNAPSHOT_PREFIX + myUid) ||
+            k.startsWith(PRE_RESET_SNAPSHOT_PREFIX + myUid) ||
+            k.startsWith(PRE_EDIT_SNAPSHOT_PREFIX + myUid)
           ) {
             if (!keysToCheck.includes(k)) keysToCheck.push(k);
           }
@@ -1610,88 +1696,18 @@
         return candidates;
       }
 
-      function reconstructSnapshotFromRoomAndLogs(base) {
-        const reconstructed = {
-          ...base,
-          studyMinutesByDay: {},
-          achievements: [],
-          earnedPointsLog: [],
-          lecturesAchievementsLog: []
-        };
-        let foundAny = false;
-
+      function capturePreEditSnapshot(reasonLabel = "قبل الحذف أو التعديل") {
         try {
-          const allLogs = [
-            ...(Array.isArray(roomPointsLogs) ? roomPointsLogs : []),
-            ...loadLocalPointsLogCache()
-          ];
-          const myLogs = allLogs.filter((entry) => entry && entry.uid === myUid && (Number(entry.delta) || 0) > 0);
-          if (myLogs.length > 0) {
-            foundAny = true;
-            const tKey = todayISO();
-            let totalPts = 0;
-            let totalMins = 0;
-            myLogs.forEach((entry, idx) => {
-              const pts = Number(entry.delta) || 0;
-              const mins = Math.max(0, Number(entry.minutesDelta) || 0);
-              totalPts += pts;
-              totalMins += mins;
-              const gid = "rec_grp_" + (entry.id || idx);
-              reconstructed.earnedPointsLog.push({
-                id: "rec_ep_" + (entry.id || idx),
-                groupId: gid,
-                points: pts,
-                minutes: mins,
-                xp: mins > 0 ? (Math.round((mins / 60) * 100) || 15) : pts,
-                reason: entry.reason || "نقاط مسترجعة من سجل الغرفة",
-                sourceType: "recovered",
-                dateISO: tKey,
-                timeStr: entry.timeStr || ""
-              });
-              reconstructed.achievements.push({
-                id: "rec_ach_" + (entry.id || idx),
-                groupId: gid,
-                title: entry.reason || "إنجاز مسترجع",
-                type: "recovered",
-                tag: "Live",
-                points: pts,
-                minutes: mins,
-                xp: mins > 0 ? (Math.round((mins / 60) * 100) || 15) : pts,
-                dateISO: tKey,
-                timeStr: entry.timeStr || ""
-              });
-            });
-            if (totalMins > 0) {
-              reconstructed.studyMinutesByDay[tKey] = totalMins;
-            }
-            reconstructed.points = totalPts;
-            reconstructed.xp = Math.max(totalPts, Math.round((totalMins / 60) * 100));
-          }
+          if (typeof state === "undefined") return;
+          const payload = {
+            savedAt: Date.now(),
+            reason: reasonLabel,
+            uid: myUid,
+            state: JSON.parse(JSON.stringify(state))
+          };
+          localStorage.setItem(PRE_EDIT_SNAPSHOT_PREFIX + myUid, JSON.stringify(payload));
+          localStorage.setItem(LAST_GOOD_STATE_PREFIX + myUid, JSON.stringify(state));
         } catch (_) {}
-
-        try {
-          const cachedMembers = loadLocalRoomCache();
-          const memberEntry = remoteMembers?.[myUid] || cachedMembers?.[myUid];
-          if (memberEntry && typeof memberEntry === "object") {
-            const mPts = Number(memberEntry.points) || 0;
-            const mMins = Number(memberEntry.weeklyMinutes) || 0;
-            if (mPts > 0 || mMins > 0) {
-              foundAny = true;
-              if (memberEntry.name) reconstructed.profile.name = memberEntry.name;
-              if (memberEntry.color) reconstructed.profile.color = memberEntry.color;
-              if (typeof memberEntry.currentTopic === "string") reconstructed.profile.currentTopic = memberEntry.currentTopic;
-              if (Number(memberEntry.streakDays) > 0) reconstructed.streakDays = Number(memberEntry.streakDays);
-              if (mPts > (Number(reconstructed.points) || 0)) reconstructed.points = mPts;
-              const curMinsSum = Object.values(reconstructed.studyMinutesByDay).reduce((s, v) => s + (Number(v) || 0), 0);
-              if (mMins > curMinsSum) {
-                reconstructed.studyMinutesByDay[todayISO()] = mMins;
-              }
-              reconstructed.xp = Math.max(Number(reconstructed.xp) || 0, Number(reconstructed.points) || 0);
-            }
-          }
-        } catch (_) {}
-
-        return foundAny ? reconstructed : null;
       }
 
       function capturePreResetSnapshot(reasonLabel = "قبل التصفير") {
@@ -1716,9 +1732,20 @@
             const directParsed = JSON.parse(directRaw);
             if (directParsed && typeof directParsed === "object") {
               const directNorm = normalizeSnapshot(directParsed, base);
-              if ((Number(directNorm.adminAdjustVersion) || 0) > 0) {
-                return directNorm;
+              // في حال وجود لقطة أحدث زمنياً في LAST_GOOD_STATE_PREFIX نتحقق منها
+              const goodRaw = localStorage.getItem(LAST_GOOD_STATE_PREFIX + myUid);
+              if (goodRaw) {
+                try {
+                  const goodParsed = JSON.parse(goodRaw);
+                  const goodNorm = normalizeSnapshot(goodParsed, base);
+                  const dMod = Number(directNorm.lastModifiedAt) || 0;
+                  const gMod = Number(goodNorm.lastModifiedAt) || 0;
+                  if (gMod > dMod) {
+                    return goodNorm;
+                  }
+                } catch (_) {}
               }
+              return directNorm;
             }
           }
 
@@ -1759,31 +1786,29 @@
       let lastRewardedSprintId = null;
       let currentSprintParticipation = null;
       let permissionDeniedShown = false;
-      let localMutationTs = 0;
-
-      function stampLocalMutation() {
-        localMutationTs = Date.now();
-        try {
-          state.lastModifiedAt = localMutationTs;
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-          localStorage.setItem(LAST_GOOD_STATE_PREFIX + myUid, JSON.stringify(state));
-        } catch (_) {}
-      }
+      let localMutationTs = Number(state.lastModifiedAt) || Date.now();
+      let sprintActionLockUntil = 0;
+      let lastLocalSprintActionAt = 0;
 
       function buildRestUrl(path) {
         const cleanPath = String(path || "").replace(/^\/+/, "");
         return `${RTDB_URL}/${cleanPath}.json`;
       }
 
+      /* =====================================================================
+         5. حفظ البيانات محلياً ومزامنتها سحابياً بدون رجوع العناصر المحذوفة
+         ===================================================================== */
       function writeMyCloudUserState(force = false) {
         if (!force && isPageClosing) return;
         const mutTs = Math.max(Number(state.lastModifiedAt) || 0, Number(localMutationTs) || 0, Date.now());
         state.lastModifiedAt = mutTs;
         const payload = {
           ...state,
+          tasks: normalizeTaskList(state.tasks),
+          subjects: normalizeSubjectList(state.subjects),
           uid: myUid,
           lastModifiedAt: mutTs,
-          updatedAt: Date.now()
+          updatedAt: mutTs
         };
         if (dbUserStateRef && typeof dbUserStateRef.set === "function") {
           dbUserStateRef.set(payload).catch(setFirebaseWriteErrorBadge);
@@ -1819,6 +1844,8 @@
 
         const localModTs = Math.max(Number(state.lastModifiedAt) || 0, Number(localMutationTs) || 0);
         const cloudModTs = Math.max(Number(cloudSnap.lastModifiedAt) || 0, Number(cloudSnap.updatedAt) || 0);
+
+        // إذا كانت النسخة المحلية أحدث أو متساوية، لا نسمح للسحابة بكتابة مهام أو محاضرات قديمة فوقها
         if (localModTs > 0 && cloudModTs <= localModTs) {
           cloudUserStateHydrated = true;
           if (cloudModTs < localModTs) {
@@ -1829,8 +1856,10 @@
 
         const merged = mergeSnapshotsPreservingBest(state, cloudSnap, defaultState());
         merged.lastModifiedAt = Math.max(localModTs, cloudModTs);
+        localMutationTs = merged.lastModifiedAt;
         cloudUserStateHydrated = true;
         state = merged;
+
         if ((Number(state.resetEpoch) || 0) > 0) {
           stampResetEpochMarker(state.resetEpoch);
         }
@@ -1841,6 +1870,30 @@
         renderAll();
       }
 
+      function saveAndSync(forceOverwriteBackup = false) {
+        const nowTs = Date.now();
+        localMutationTs = nowTs;
+        state.lastModifiedAt = nowTs;
+        state.tasks = normalizeTaskList(state.tasks);
+        state.subjects = normalizeSubjectList(state.subjects);
+
+        try {
+          state.resetEpoch = Math.max(Number(state.resetEpoch) || 0, getResetEpochMarker());
+          state.adminAdjustVersion = Number(state.adminAdjustVersion) || 0;
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          localStorage.setItem(LAST_GOOD_STATE_PREFIX + myUid, JSON.stringify(state));
+        } catch (_) {}
+
+        const rec = buildMemberRecord(!isPageClosing);
+        saveLocalRoomCache(rec);
+        renderAll();
+        writeMyMemberToFirebase(!isPageClosing);
+        writeMyCloudUserState(forceOverwriteBackup || true);
+      }
+
+      /* =====================================================================
+         6. النسخ الاحتياطي والاسترجاع
+         ===================================================================== */
       function createBackupSnapshotFile() {
         try {
           const backupBundle = {
@@ -1886,9 +1939,11 @@
         const base = defaultState();
         const restored = normalizeSnapshot(candidateData, base, { ignoreResetEpochFilter: true });
         restored.resetEpoch = 0;
+        restored.lastModifiedAt = Date.now();
         localStorage.setItem(RESET_EPOCH_PREFIX + myUid, "0");
 
         state = restored;
+        localMutationTs = state.lastModifiedAt;
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
           localStorage.setItem(LAST_GOOD_STATE_PREFIX + myUid, JSON.stringify(state));
@@ -1967,85 +2022,8 @@
                   };
                 }
               }
-
-              const cloudMemberSnap = roomSnap?.members?.[myUid];
-              if (cloudMemberSnap && typeof cloudMemberSnap === "object") {
-                const mPts = Number(cloudMemberSnap.points) || 0;
-                const mMins = Number(cloudMemberSnap.weeklyMinutes) || 0;
-                if (mPts > 0 || mMins > 0) {
-                  const memberDerived = {
-                    ...base,
-                    profile: {
-                      ...base.profile,
-                      name: cloudMemberSnap.name || base.profile.name,
-                      color: cloudMemberSnap.color || base.profile.color,
-                      currentTopic: cloudMemberSnap.currentTopic || base.profile.currentTopic
-                    },
-                    points: mPts,
-                    xp: mPts,
-                    streakDays: Number(cloudMemberSnap.streakDays) || base.streakDays,
-                    studyMinutesByDay: mMins > 0 ? { [todayISO()]: mMins } : {}
-                  };
-                  combinedHistory = mergeSnapshotsPreservingBest(combinedHistory, memberDerived, base);
-                }
-              }
-
-              if (roomSnap?.points_log && typeof roomSnap.points_log === "object") {
-                const allCloudLogs = Object.values(roomSnap.points_log).filter((x) => x && x.uid === myUid && (Number(x.delta) || 0) > 0);
-                if (allCloudLogs.length > 0) {
-                  const tKey = todayISO();
-                  let sumPts = 0;
-                  let sumMins = 0;
-                  const recoveredEarned = [];
-                  const recoveredAchs = [];
-                  allCloudLogs.forEach((entry, idx) => {
-                    const p = Number(entry.delta) || 0;
-                    const m = Math.max(0, Number(entry.minutesDelta) || 0);
-                    sumPts += p;
-                    sumMins += m;
-                    const gid = "cld_grp_" + (entry.id || idx);
-                    recoveredEarned.push({
-                      id: "cld_ep_" + (entry.id || idx),
-                      groupId: gid,
-                      points: p,
-                      minutes: m,
-                      xp: m > 0 ? (Math.round((m / 60) * 100) || 15) : p,
-                      reason: entry.reason || "نقاط مسترجعة من السحابة",
-                      sourceType: "cloud_recovered",
-                      dateISO: tKey,
-                      timeStr: entry.timeStr || ""
-                    });
-                    recoveredAchs.push({
-                      id: "cld_ach_" + (entry.id || idx),
-                      groupId: gid,
-                      title: entry.reason || "إنجاز مسترجع من السحابة",
-                      type: "cloud_recovered",
-                      tag: "Live",
-                      points: p,
-                      minutes: m,
-                      xp: m > 0 ? (Math.round((m / 60) * 100) || 15) : p,
-                      dateISO: tKey,
-                      timeStr: entry.timeStr || ""
-                    });
-                  });
-                  const logsDerived = {
-                    ...base,
-                    points: sumPts,
-                    xp: Math.max(sumPts, Math.round((sumMins / 60) * 100)),
-                    studyMinutesByDay: sumMins > 0 ? { [tKey]: sumMins } : {},
-                    earnedPointsLog: recoveredEarned,
-                    achievements: recoveredAchs
-                  };
-                  combinedHistory = mergeSnapshotsPreservingBest(combinedHistory, logsDerived, base);
-                }
-              }
             }
           } catch (_) {}
-
-          const reconstructedLocal = reconstructSnapshotFromRoomAndLogs(base);
-          if (reconstructedLocal) {
-            combinedHistory = mergeSnapshotsPreservingBest(combinedHistory, reconstructedLocal, base);
-          }
 
           const finalRestoredData = bestCandidate
             ? mergeSnapshotsPreservingBest(bestCandidate.data, combinedHistory, base)
@@ -2091,6 +2069,9 @@
         reader.readAsText(file, "utf-8");
       });
 
+      /* =====================================================================
+         7. التنبيهات والأصوات والتعليمات
+         ===================================================================== */
       let toastTimer = null;
       function showToast(msg) {
         const el = document.getElementById("toast");
@@ -2227,6 +2208,9 @@
       });
       syncCheerSoundBtn();
 
+      /* =====================================================================
+         8. النقاط والساعات والإنجازات والتصفير الأسبوعي
+         ===================================================================== */
       function getWeeklyMinutes(st = state) {
         const weekStart = getWeekStartISO();
         let total = 0;
@@ -2314,14 +2298,7 @@
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(entry)
-          })
-            .then(async (r) => {
-              if (!r.ok) {
-                const bodyTxt = await r.text().catch(() => "");
-                setFirebaseWriteErrorBadge({ status: r.status, message: bodyTxt || r.statusText });
-              }
-            })
-            .catch((err) => setFirebaseWriteErrorBadge(err));
+          }).catch(() => {});
         }
 
         if (isDeductionEntry(entry)) {
@@ -2715,6 +2692,9 @@
         showToast("تم التصفير الشامل وإعادة كل الساعات والنقاط إلى الصفر");
       }
 
+      /* =====================================================================
+         9. الاتصال بـ Firebase Realtime Database والمزامنة المستمرة
+         ===================================================================== */
       const RELIABLE_ONLINE_TTL_MS = 5 * 60 * 1000;
       function isMemberCurrentlyOnline(m) {
         if (!m || !m.uid) return false;
@@ -2724,6 +2704,19 @@
         const lastSeen = Number(m.updatedAt) || 0;
         if (!lastSeen) return true;
         return (Date.now() - lastSeen) <= RELIABLE_ONLINE_TTL_MS;
+      }
+
+      function formatLastSeenAgo(ts) {
+        const lastSeen = Number(ts) || 0;
+        if (!lastSeen) return "منذ فترة";
+        const diffSecs = Math.max(1, Math.floor((Date.now() - lastSeen) / 1000));
+        if (diffSecs < 60) return `منذ ${diffSecs} ثانية`;
+        const diffMins = Math.floor(diffSecs / 60);
+        if (diffMins < 60) return `منذ ${diffMins} دقيقة`;
+        const diffHours = Math.floor(diffMins / 60);
+        if (diffHours < 24) return `منذ ${diffHours} ساعة`;
+        const diffDays = Math.floor(diffHours / 24);
+        return `منذ ${diffDays} يوم`;
       }
 
       function saveLocalRoomCache(record) {
@@ -2826,14 +2819,7 @@
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(entry)
-          })
-            .then(async (r) => {
-              if (!r.ok) {
-                const bodyTxt = await r.text().catch(() => "");
-                setFirebaseWriteErrorBadge({ status: r.status, message: bodyTxt || r.statusText });
-              }
-            })
-            .catch((err) => setFirebaseWriteErrorBadge(err));
+          }).catch(() => {});
         }
       }
 
@@ -2925,24 +2911,53 @@
         return Boolean(!isPageClosing && visible);
       }
 
+      function shouldIgnoreStaleRemoteSprint(incomingSprint) {
+        if (Date.now() < sprintActionLockUntil) {
+          if (!incomingSprint || !incomingSprint.actionSeq) return true;
+          const localSeq = Number(activeSprint?.actionSeq) || 0;
+          const incSeq = Number(incomingSprint.actionSeq) || 0;
+          if (incSeq < localSeq) return true;
+        }
+        const incUpdated = Number(incomingSprint?.updatedAt || incomingSprint?.startedAt || 0) || 0;
+        if (lastLocalSprintActionAt > 0 && incUpdated > 0 && incUpdated < lastLocalSprintActionAt - 200) {
+          const localSeq = Number(activeSprint?.actionSeq) || 0;
+          const incSeq = Number(incomingSprint?.actionSeq) || 0;
+          if (incSeq < localSeq) return true;
+        }
+        return false;
+      }
+
       function handleIncomingSprintState(incomingSprint) {
+        if (shouldIgnoreStaleRemoteSprint(incomingSprint)) {
+          return;
+        }
+
         const prevSprintId = activeSprint?.id || null;
         const prevStatus = activeSprint?.status || null;
         const prevSyncPulseId = activeSprint?.syncPulseId || null;
+
+        if (incomingSprint && typeof incomingSprint === "object") {
+          const localSeq = Number(activeSprint?.actionSeq) || 0;
+          const incSeq = Number(incomingSprint.actionSeq) || 0;
+          if (localSeq > incSeq && activeSprint?.id === incomingSprint.id && Date.now() < sprintActionLockUntil) {
+            return;
+          }
+        }
+
         activeSprint = incomingSprint || null;
         renderSprintBanner();
 
-        // إذا تم إيقاف التحدي مؤقتاً أو إلغاؤه، نوقف المؤقت الجماعي المحلي فوراً ولا نمنح نقاطاً
         if (
           incomingSprint &&
           (incomingSprint.status === "paused" || incomingSprint.status === "cancelled" || incomingSprint.status === "failed") &&
           !soloPriorityMode &&
-          !openSessionMode &&
-          isRunning
+          !openSessionMode
         ) {
-          clearInterval(timerId);
-          isRunning = false;
-          startPauseBtn.textContent = "تشغيل";
+          if (isRunning) {
+            clearInterval(timerId);
+            isRunning = false;
+            startPauseBtn.textContent = "تشغيل";
+          }
           timerStatusPill.className = incomingSprint.status === "paused" ? "pill warn" : "pill danger";
           timerStatusPill.textContent = incomingSprint.status === "paused" ? "⏸️ التحدي الجماعي متوقف مؤقتاً" : "❌ تم إلغاء التحدي الجماعي";
           if (incomingSprint.status !== "paused") {
@@ -2952,7 +2967,6 @@
           return;
         }
 
-        // إذا كان المستخدم غير فاتح للصفحة حالياً، لا نسجله كمشارك ولا نبدأ له التحدي
         if (!isUserOpenAndPresentNow()) {
           return;
         }
@@ -3053,7 +3067,7 @@
               renderLeaderboardAndHonor();
             }
 
-            if (roomData.active_sprint !== undefined) {
+            if (roomData.active_sprint !== undefined && !shouldIgnoreStaleRemoteSprint(roomData.active_sprint)) {
               const sp = roomData.active_sprint || null;
               if (sp && sp.status === "active" && getRemainingSprintSeconds(sp) <= 0) {
                 const completedSp = { ...sp, status: "completed", finishedAt: Number(sp.endAt) || Date.now() };
@@ -3201,7 +3215,6 @@
       function markUserOfflineAutomatically() {
         if (isPageClosing) return;
         isPageClosing = true;
-        // إذا كان هناك تحدٍ جماعي شغال والعضو قفل الصفحة أو خرج منها، نوقف مشاركته في التحدي عشان مياخدش نقاط وهو مش فاتح
         if (!soloPriorityMode && activeSprint && activeSprint.status === "active" && currentSprintParticipation) {
           currentSprintParticipation = null;
           lastAutoStartedSprintId = null;
@@ -3279,24 +3292,6 @@
           markUserOnlineAutomatically();
         }
       });
-
-      function saveAndSync(forceOverwriteBackup = false) {
-        const nowTs = Date.now();
-        localMutationTs = nowTs;
-        state.lastModifiedAt = nowTs;
-        try {
-          state.resetEpoch = Math.max(Number(state.resetEpoch) || 0, getResetEpochMarker());
-          state.adminAdjustVersion = Number(state.adminAdjustVersion) || 0;
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-          localStorage.setItem(LAST_GOOD_STATE_PREFIX + myUid, JSON.stringify(state));
-        } catch (_) {}
-
-        const rec = buildMemberRecord(!isPageClosing);
-        saveLocalRoomCache(rec);
-        renderAll();
-        writeMyMemberToFirebase(!isPageClosing);
-        writeMyCloudUserState(forceOverwriteBackup || true);
-      }
 
       function initFirebaseRoom(roomCode) {
         isPageClosing = false;
@@ -3526,9 +3521,12 @@
             pullRoomSnapshotViaRest();
             renderLeaderboardAndHonor();
           }
-        }, 3000);
+        }, 5000);
       }
 
+      /* =====================================================================
+         10. الساعة والطقس والملف الشخصي وزر المدرسة
+         ===================================================================== */
       function updateClock() {
         const now = new Date();
         document.getElementById("liveClock").textContent = now.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -3609,6 +3607,9 @@
         btn.addEventListener("click", awardSchoolPoints);
       });
 
+      /* =====================================================================
+         11. المؤقت الفردي ومؤقت لوحدي والتحدي الجماعي
+         ===================================================================== */
       let timerMinutes = 25;
       let secondsLeft = timerMinutes * 60;
       let openSessionMode = false;
@@ -3698,21 +3699,18 @@
       function awardSharedSprintCompletionToMe(sprintObj) {
         if (!sprintObj || !sprintObj.id || hasAlreadyRewardedSprint(sprintObj.id)) return;
 
-        // 1. من لم يكن فاتحاً للصفحة وقت التحدي الجماعي لا يأخذ أي نقاط
         if (!isUserOpenAndPresentNow()) {
           currentSprintParticipation = null;
           lastAutoStartedSprintId = null;
           return;
         }
 
-        // 2. من فعّل وضع "مؤقت لوحدي" لا يأخذ مكافأة التحدي الجماعي
         if (soloPriorityMode) {
           currentSprintParticipation = null;
           lastAutoStartedSprintId = null;
           return;
         }
 
-        // 3. يجب أن يكون العضو قد شارك فعلياً أثناء نشاط التحدي (وليس مجرد منشئ التحدي وهو غير فاتح)
         const participation =
           currentSprintParticipation && currentSprintParticipation.sprintId === sprintObj.id
             ? currentSprintParticipation
@@ -3728,7 +3726,6 @@
         const effectiveFinishAt = Math.min(Date.now(), sprintEndAt);
         const joinedAtMs = Number(participation.joinedAt) || sprintStartedAt;
 
-        // تحقق أن وقت حضوره الفعلي لا يقل عن 30 ثانية (أو 50% للتحديات القصيرة جداً مثل دقيقة واحدة)
         const minRequiredPresenceMs = Math.min(30000, Math.floor(fullSprintMins * 60 * 1000 * 0.5));
         const actualPresenceMs = Math.max(0, effectiveFinishAt - joinedAtMs);
         if (actualPresenceMs < minRequiredPresenceMs) {
@@ -3856,7 +3853,7 @@
           secondsLeft = Math.max(0, initialSecs);
           renderTimerDisplay(true);
         }
-        if (isRunning) return;
+        clearInterval(timerId);
         isRunning = true;
         startPauseBtn.textContent = "إيقاف مؤقت";
         timerStatusPill.className = "pill ok";
@@ -3868,7 +3865,6 @@
           timerStatusPill.textContent = "جاري التركيز...";
         }
 
-        clearInterval(timerId);
         timerId = setInterval(() => {
           continuousFocusSecs += 1;
           if (continuousFocusSecs > 0 && continuousFocusSecs % (20 * 60) === 0) {
@@ -3911,11 +3907,12 @@
                 ...activeSprint,
                 status: "completed",
                 winnerName: state.profile.name,
-                finishedAt: Date.now()
+                finishedAt: Date.now(),
+                updatedAt: Date.now(),
+                actionSeq: (Number(activeSprint.actionSeq) || 0) + 1
               };
               activeSprint = winObj;
               renderSprintBanner();
-              // تحديث حالة اكتمال التحدي في الغرفة ليراها الحاضرون فقط
               if (dbSprintRef) {
                 dbSprintRef.set(winObj).catch(() => {});
               } else {
@@ -4117,13 +4114,31 @@
           showToast("🔒 بدء التحدي الجماعي مقتصر على الـ UID الخاص بك فقط");
           return;
         }
-        if (dbSprintRef) {
-          dbSprintRef.set(sprintObj).catch(setFirebaseWriteErrorBadge);
+        const nowTs = Date.now();
+        lastLocalSprintActionAt = nowTs;
+        sprintActionLockUntil = nowTs + 2500;
+
+        const payload = {
+          ...sprintObj,
+          updatedAt: nowTs,
+          actionSeq: Number(sprintObj.actionSeq) || (Number(activeSprint?.actionSeq) || 0) + 1
+        };
+        activeSprint = payload;
+        renderSprintBanner();
+
+        if (dbSprintRef && typeof dbSprintRef.set === "function") {
+          dbSprintRef.set(payload).catch(() => {
+            fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/active_sprint`), {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload)
+            }).catch(() => {});
+          });
         } else {
           fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/active_sprint`), {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(sprintObj)
+            body: JSON.stringify(payload)
           }).catch(() => {});
         }
       }
@@ -4133,18 +4148,27 @@
           showToast("🔒 بدء التحدي الجماعي مقتصر على حسابك (UID) فقط");
           return;
         }
+        const nowTs = Date.now();
+        const nextSeq = (Number(activeSprint?.actionSeq) || 0) + 1;
+
         if (activeSprint && activeSprint.status === "paused") {
           const remMs = Math.max(1000, Number(activeSprint.remainingMs) || ((Number(activeSprint.durationMins) || 60) * 60 * 1000));
-          const nowTs = Date.now();
           const resumedObj = {
             ...activeSprint,
             status: "active",
             startedAt: nowTs,
             endAt: nowTs + remMs,
-            remainingMs: remMs
+            remainingMs: remMs,
+            updatedAt: nowTs,
+            actionSeq: nextSeq
           };
-          activeSprint = resumedObj;
-          renderSprintBanner();
+          lastAutoStartedSprintId = resumedObj.id;
+          currentSprintParticipation = {
+            sprintId: resumedObj.id,
+            joinedAt: nowTs,
+            joinedRemainingSecs: Math.max(1, Math.floor(remMs / 1000)),
+            joinedLate: false
+          };
           writeSprintToFirebase(resumedObj);
           pushRoomEvent(`▶️ ${state.profile.name} استأنف التحدي الجماعي!`, "sprint_resume");
           if (!soloPriorityMode) {
@@ -4156,7 +4180,6 @@
         }
 
         const mins = parseInt(document.getElementById("sprintMinutesSelect").value, 10) || 60;
-        const nowTs = Date.now();
         const sprintObj = {
           id: "sp_" + nowTs + "_" + Math.random().toString(36).slice(2, 6),
           durationMins: mins,
@@ -4165,7 +4188,9 @@
           status: "active",
           startedAt: nowTs,
           endAt: nowTs + mins * 60 * 1000,
-          remainingMs: mins * 60 * 1000
+          remainingMs: mins * 60 * 1000,
+          updatedAt: nowTs,
+          actionSeq: nextSeq
         };
         lastAutoStartedSprintId = sprintObj.id;
         currentSprintParticipation = {
@@ -4174,8 +4199,6 @@
           joinedRemainingSecs: mins * 60,
           joinedLate: false
         };
-        activeSprint = sprintObj;
-        renderSprintBanner();
         writeSprintToFirebase(sprintObj);
 
         pushRoomEvent(`⚡ ${state.profile.name} بدأ تحدي سرعة جماعي لمدة ${mins} دقيقة — بدأ الوقت عند الجميع!`, "sprint_start");
@@ -4197,16 +4220,26 @@
         }
         const remSecs = getRemainingSprintSeconds(activeSprint);
         const remMs = Math.max(0, remSecs * 1000);
+        const nowTs = Date.now();
         const pausedObj = {
           ...activeSprint,
           status: "paused",
           pausedBy: state.profile.name,
-          pausedAt: Date.now(),
+          pausedAt: nowTs,
           remainingMs: remMs,
-          remainingSecs: remSecs
+          remainingSecs: remSecs,
+          updatedAt: nowTs,
+          actionSeq: (Number(activeSprint.actionSeq) || 0) + 1
         };
-        activeSprint = pausedObj;
-        renderSprintBanner();
+
+        if (!soloPriorityMode && !openSessionMode && isRunning) {
+          clearInterval(timerId);
+          isRunning = false;
+          startPauseBtn.textContent = "استئناف";
+          secondsLeft = remSecs;
+          renderTimerDisplay(true);
+        }
+
         writeSprintToFirebase(pausedObj);
         pushRoomEvent(`⏸️ ${state.profile.name} أوقف التحدي الجماعي مؤقتاً (${Math.ceil(remSecs / 60)} د متبقية).`, "sprint_pause");
         showToast("⏸️ تم إيقاف التحدي الجماعي وتحديث حالته في الغرفة");
@@ -4221,16 +4254,27 @@
           showToast("لا يوجد تحدٍ جماعي قائم لإلغائه");
           return;
         }
+        const nowTs = Date.now();
         const cancelledObj = {
           ...activeSprint,
           status: "cancelled",
           cancelledBy: state.profile.name,
-          cancelledAt: Date.now(),
-          reason: `ألغاه ${state.profile.name}`
+          cancelledAt: nowTs,
+          reason: `ألغاه ${state.profile.name}`,
+          updatedAt: nowTs,
+          actionSeq: (Number(activeSprint.actionSeq) || 0) + 1
         };
-        activeSprint = cancelledObj;
         currentSprintParticipation = null;
-        renderSprintBanner();
+        lastAutoStartedSprintId = null;
+
+        if (!soloPriorityMode && !openSessionMode) {
+          clearInterval(timerId);
+          isRunning = false;
+          startPauseBtn.textContent = "تشغيل";
+          secondsLeft = timerMinutes * 60;
+          renderTimerDisplay(true);
+        }
+
         writeSprintToFirebase(cancelledObj);
         pushRoomEvent(`❌ ${state.profile.name} ألغى التحدي الجماعي.`, "sprint_cancel");
         showToast("❌ تم إلغاء التحدي الجماعي في الغرفة");
@@ -4247,7 +4291,8 @@
           return;
         }
 
-        const syncPulseId = "sync_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+        const nowTs = Date.now();
+        const syncPulseId = "sync_" + nowTs + "_" + Math.random().toString(36).slice(2, 6);
         lastAppliedSyncPulseId = syncPulseId;
 
         if (!soloPriorityMode) {
@@ -4258,22 +4303,13 @@
           ...activeSprint,
           syncPulseId,
           syncedBy: state.profile.name,
-          syncedAt: Date.now(),
+          syncedAt: nowTs,
           remainingSecs: remSecs,
-          remainingMs: remSecs * 1000
+          remainingMs: remSecs * 1000,
+          updatedAt: nowTs,
+          actionSeq: (Number(activeSprint.actionSeq) || 0) + 1
         };
-        activeSprint = syncedSprint;
-        renderSprintBanner();
-
-        if (dbSprintRef) {
-          dbSprintRef.set(syncedSprint).catch(setFirebaseWriteErrorBadge);
-        } else {
-          fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/active_sprint`), {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(syncedSprint)
-          }).catch(() => {});
-        }
+        writeSprintToFirebase(syncedSprint);
 
         pushRoomEvent(`🔄 ${state.profile.name} قام بمزامنة مؤقت التحدي الجماعي مع مؤقتات الأعضاء (${Math.ceil(remSecs / 60)} د متبقية)!`, "sprint_sync");
         playCheerSound("power");
@@ -4365,6 +4401,9 @@
         applyChallengeHostLockUI();
       }
 
+      /* =====================================================================
+         12. الجلسات اليدوية والأصوات الهادئة والأهداف
+         ===================================================================== */
       document.getElementById("manualDateInput").value = todayISO();
       document.getElementById("manualSessionForm").addEventListener("submit", (e) => {
         e.preventDefault();
@@ -4702,6 +4741,7 @@
 
           achListEl.querySelectorAll("[data-del-ach-id]").forEach((btn) => {
             btn.addEventListener("click", () => {
+              capturePreEditSnapshot("قبل حذف إنجاز");
               const res = removeAchievementWithAllEffects({ achId: btn.dataset.delAchId });
               saveAndSync();
               showToast(`تم حذف الإنجاز وخصم ${res.ptsToRemove} نقطة و${res.minsToRemove} دقيقة و${res.xpToRemove} XP`);
@@ -4731,6 +4771,7 @@
 
           myPtsEl.querySelectorAll("[data-del-pts-log]").forEach((btn) => {
             btn.addEventListener("click", () => {
+              capturePreEditSnapshot("قبل حذف سجل نقاط");
               const res = removeAchievementWithAllEffects({ ptsId: btn.dataset.delPtsLog });
               saveAndSync();
               showToast(`تم الحذف وخصم ${res.ptsToRemove} نقطة و${res.minsToRemove} دقيقة و${res.xpToRemove} XP`);
@@ -4751,12 +4792,12 @@
                 <div class="log-item">
                   <div>
                     <div style="font-weight:700;">
-                      ${escapeHtml(item.title || "")}
+                      ${escapeHtml(item.title)}
                       <span class="pill ${badgeCls}" style="margin-right:4px;">${badgeText}</span>
                     </div>
-                    <div class="log-meta">${escapeHtml(item.extraMeta || "")}${item.extraMeta ? " • " : ""}${escapeHtml(item.dateISO || todayISO())} • ${escapeHtml(item.timeStr || "")}</div>
+                    <div class="log-meta">${escapeHtml(item.extraMeta ? item.extraMeta + " • " : "")}${escapeHtml(item.dateISO || todayISO())} • ${escapeHtml(item.timeStr || "")}</div>
                   </div>
-                  <button type="button" class="btn btn-sm btn-danger" data-del-lec-ach="${escapeHtml(item.id)}" aria-label="حذف الإنجاز أو المحاضرة">✕</button>
+                  <button type="button" class="btn btn-sm btn-danger" data-del-lec-ach="${escapeHtml(item.id)}" aria-label="حذف من السجل">✕</button>
                 </div>
               `;
             })
@@ -4764,616 +4805,284 @@
 
           lecAchEl.querySelectorAll("[data-del-lec-ach]").forEach((btn) => {
             btn.addEventListener("click", () => {
+              capturePreEditSnapshot("قبل حذف عنصر من سجل المحاضرات");
               const res = removeAchievementWithAllEffects({ lecAchId: btn.dataset.delLecAch });
               saveAndSync();
-              showToast(`تم حذف الإنجاز وخصم ${res.ptsToRemove} نقطة و${res.minsToRemove} دقيقة و${res.xpToRemove} XP`);
+              showToast(`تم الحذف وخصم ${res.ptsToRemove} نقطة و${res.minsToRemove} دقيقة و${res.xpToRemove} XP`);
             });
           });
         }
 
         const pastEl = document.getElementById("pastWeeksList");
-        if (!state.pastWeeks.length) {
-          pastEl.innerHTML = `<div class="log-meta">لم يكتمل أي أسبوع سابق محفوظ بعد.</div>`;
+        if (!state.pastWeeks || !state.pastWeeks.length) {
+          pastEl.innerHTML = `<div class="log-meta">لا توجد أسابيع مؤرشفة بعد.</div>`;
         } else {
           pastEl.innerHTML = state.pastWeeks
             .map((w) => `
               <div class="log-item">
                 <div>
-                  <div style="font-weight:700;">أسبوع ${escapeHtml(w.weekStart)} — ${Number(w.hours || 0).toFixed(1)} ساعة</div>
-                  <div class="log-meta">إنجازات: ${Number(w.achievementsCount || 0)} • استريك محفوظ: ${Number(w.streakKept || 0)} يوم</div>
+                  <div style="font-weight:700;">أسبوع يبدأ ${escapeHtml(w.weekStart)}</div>
+                  <div class="log-meta">أُرشف في ${escapeHtml(w.archivedAt)} • أقصى استريك: ${Number(w.streakKept) || 0} يوم</div>
                 </div>
-                <span class="pill">${Number(w.points || 0)} نقطة</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <span class="pill">${Number(w.hours) || 0} ساعة</span>
+                  <span class="pill ok">${Number(w.points) || 0} نقطة</span>
+                </div>
               </div>
             `)
             .join("");
         }
-
-        const mMins = Number(state.morningMinutes) || 0;
-        const nMins = Number(state.nightMinutes) || 0;
-        document.getElementById("morningStatsText").textContent = `${mMins} دقيقة • اللقب: ${mMins >= nMins ? "بطل الصباح ☀️" : "زائر الصباح"}`;
-        document.getElementById("nightStatsText").textContent = `${nMins} دقيقة • اللقب: ${nMins > mMins ? "سلطان الليل 🌙" : "ساهر الليل"}`;
       }
-
-      document.getElementById("downloadRecapBtn").addEventListener("click", async () => {
-        const card = document.getElementById("weeklyRecapCard");
-        if (!window.html2canvas) {
-          showToast("مكتبة الصور غير متاحة حالياً");
-          return;
-        }
-        try {
-          const canvas = await html2canvas(card, { backgroundColor: "#0f172a", scale: 2 });
-          const link = document.createElement("a");
-          link.download = `mozakra-weekly-recap-${todayISO()}.png`;
-          link.href = canvas.toDataURL("image/png");
-          link.click();
-          showToast("تم تحميل بطاقة الملخص الأسبوعي كصورة!");
-        } catch (_) {
-          showToast("تعذر تصدير الصورة");
-        }
-      });
-
-      document.getElementById("weeklyResetNowBtn").addEventListener("click", () => {
-        performWeeklyReset(false);
-      });
-
-      function executeRoomWideWeeklyReset() {
-        if (!isThisDeviceChallengeHost()) {
-          showToast("🔒 التصفير الأسبوعي للكل مقتصر على UID الخاص بك فقط");
-          return;
-        }
-        capturePreResetSnapshot("قبل التصفير الأسبوعي الجماعي للكل");
-
-        const cmdId = "adm_week_reset_all_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
-        const nowTs = Date.now();
-        markAdminCmdApplied(cmdId);
-
-        const globalResetCmd = {
-          cmdId,
-          action: "weekly_reset_all",
-          byAdminUid: myUid,
-          byAdminName: state.profile.name || "المشرف",
-          reason: `تصفير أسبوعي جماعي للكل بواسطة ${state.profile.name || "المشرف"}`,
-          ts: nowTs
-        };
-
-        performWeeklyReset(false, `تصفير أسبوعي جماعي للكل بواسطة ${state.profile.name || "المشرف"}`);
-
-        if (dbRoomRef) {
-          dbRoomRef.child("admin_adjustments").child("__all_weekly_reset__").set(globalResetCmd).catch(() => {});
-        } else {
-          fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/admin_adjustments/__all_weekly_reset__`), {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(globalResetCmd)
-          }).catch(() => {});
-        }
-
-        const updatedMembersMap = { ...remoteMembers };
-        for (const [uidKey, memberObj] of Object.entries(updatedMembersMap)) {
-          if (!memberObj || typeof memberObj !== "object") continue;
-          const nextVer = (Number(memberObj.adminAdjustVersion) || 0) + 1;
-          const zeroedMember = {
-            ...memberObj,
-            points: 0,
-            weeklyMinutes: 0,
-            weeklyHours: 0,
-            todayMinutes: 0,
-            weeklyTasks: 0,
-            weeklyAchievements: 0,
-            resetEpoch: nowTs,
-            adminAdjustVersion: nextVer,
-            updatedAt: nowTs
-          };
-          updatedMembersMap[uidKey] = zeroedMember;
-
-          if (dbMembersRef && typeof dbMembersRef.child === "function") {
-            dbMembersRef.child(uidKey).update({
-              points: 0,
-              weeklyMinutes: 0,
-              weeklyHours: 0,
-              todayMinutes: 0,
-              weeklyTasks: 0,
-              weeklyAchievements: 0,
-              resetEpoch: nowTs,
-              adminAdjustVersion: nextVer,
-              updatedAt: nowTs
-            }).catch(() => {});
-          } else {
-            fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/members/${encodeURIComponent(uidKey)}`), {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                points: 0,
-                weeklyMinutes: 0,
-                weeklyHours: 0,
-                todayMinutes: 0,
-                weeklyTasks: 0,
-                weeklyAchievements: 0,
-                resetEpoch: nowTs,
-                adminAdjustVersion: nextVer,
-                updatedAt: nowTs
-              })
-            }).catch(() => {});
-          }
-        }
-
-        remoteMembers = updatedMembersMap;
-        try {
-          localStorage.setItem(ROOM_FALLBACK_PREFIX + currentRoom, JSON.stringify(remoteMembers));
-        } catch (_) {}
-
-        pushRoomEvent(`🌐 ${state.profile.name} نفّذ تصفير أسبوعي شامل لجميع أعضاء الغرفة (مع الإبقاء على الاستريك).`, "weekly_reset_all");
-        renderLeaderboardAndHonor();
-        showToast("🌐 تم تنفيذ التصفير الأسبوعي الشامل لجميع أعضاء الغرفة بنجاح");
-      }
-
-      document.getElementById("weeklyResetAllRoomBtn")?.addEventListener("click", executeRoomWideWeeklyReset);
-      document.getElementById("adminWeeklyResetAllBtn")?.addEventListener("click", executeRoomWideWeeklyReset);
-
-      document.getElementById("hardResetAllBtn")?.addEventListener("click", () => {
-        hardResetAllData();
-      });
 
       document.getElementById("clearAchievementsLogBtn").addEventListener("click", () => {
         const weekStart = getWeekStartISO();
         const toRemove = (state.achievements || []).filter((a) => !a.dateISO || a.dateISO >= weekStart);
-        let removedPts = 0;
-        let removedMins = 0;
-        let removedXp = 0;
+        if (!toRemove.length) {
+          showToast("لا توجد إنجازات هذا الأسبوع لحذفها");
+          return;
+        }
+        capturePreEditSnapshot("قبل مسح سجل الإنجازات بالكامل");
+        let totalPtsRemoved = 0;
+        let totalMinsRemoved = 0;
+        let totalXpRemoved = 0;
 
         toRemove.forEach((a) => {
-          const res = removeAchievementWithAllEffects({ achId: a.id, groupId: a.groupId });
-          removedPts += res.ptsToRemove;
-          removedMins += res.minsToRemove;
-          removedXp += res.xpToRemove;
+          const res = removeAchievementWithAllEffects({ achId: a.id, groupId: a.groupId || null });
+          totalPtsRemoved += res.ptsToRemove;
+          totalMinsRemoved += res.minsToRemove;
+          totalXpRemoved += res.xpToRemove;
         });
 
         saveAndSync();
-        showToast(`تم مسح سجل الإنجازات وخصم ${removedPts} نقطة و${removedMins} دقيقة و${removedXp} XP`);
+        showToast(`تم مسح السجل وخصم ${totalPtsRemoved} نقطة و${totalMinsRemoved} دقيقة و${totalXpRemoved} XP`);
       });
 
       document.getElementById("clearMyPointsLogBtn").addEventListener("click", () => {
-        const list = Array.isArray(state.earnedPointsLog) ? [...state.earnedPointsLog] : [];
-        let removedPts = 0;
-        let removedMins = 0;
-        let removedXp = 0;
-        list.forEach((item) => {
-          const res = removeAchievementWithAllEffects({ ptsId: item.id, groupId: item.groupId });
-          removedPts += res.ptsToRemove;
-          removedMins += res.minsToRemove;
-          removedXp += res.xpToRemove;
-        });
+        if (!Array.isArray(state.earnedPointsLog) || !state.earnedPointsLog.length) {
+          showToast("سجل النقاط فارغ بالفعل");
+          return;
+        }
+        capturePreEditSnapshot("قبل مسح سجل النقاط");
         state.earnedPointsLog = [];
         saveAndSync();
-        showToast(`تم مسح سجل النقاط وخصم ${removedPts} نقطة و${removedMins} دقيقة و${removedXp} XP`);
+        showToast("تم مسح سجل النقاط بنجاح");
       });
 
       document.getElementById("clearLecturesAchLogBtn").addEventListener("click", () => {
-        const list = Array.isArray(state.lecturesAchievementsLog) ? [...state.lecturesAchievementsLog] : [];
-        let removedPts = 0;
-        let removedMins = 0;
-        let removedXp = 0;
-        list.forEach((item) => {
-          const res = removeAchievementWithAllEffects({ lecAchId: item.id, groupId: item.groupId });
-          removedPts += res.ptsToRemove;
-          removedMins += res.minsToRemove;
-          removedXp += res.xpToRemove;
-        });
-        state.lecturesAchievementsLog = [];
-        saveAndSync();
-        showToast(`تم مسح سجل الإنجازات والمحاضرات وخصم ${removedPts} نقطة و${removedMins} دقيقة و${removedXp} XP`);
-      });
-
-      function renderTasksAndReviews() {
-        const taskListEl = document.getElementById("taskList");
-        if (!state.tasks.length) {
-          taskListEl.innerHTML = `<div class="log-meta">لا توجد مهام حالياً. أضف أول مهمة!</div>`;
-        } else {
-          taskListEl.innerHTML = state.tasks
-            .map((t) => `
-              <div class="item-row">
-                <label class="item-check">
-                  <input type="checkbox" data-task-id="${escapeHtml(t.id)}" ${t.done ? "checked" : ""} />
-                  <span class="${t.done ? "done-text" : ""}">${escapeHtml(t.title)}</span>
-                </label>
-                <button type="button" class="btn btn-sm btn-danger" data-del-task="${escapeHtml(t.id)}" aria-label="حذف المهمة">✕</button>
-              </div>
-            `)
-            .join("");
-
-          taskListEl.querySelectorAll("[data-task-id]").forEach((cb) => {
-            cb.addEventListener("change", () => {
-              const task = state.tasks.find((x) => x.id === cb.dataset.taskId);
-              if (!task) return;
-              const wasDone = Boolean(task.done);
-              task.done = cb.checked;
-              updateStreakOnActivity();
-              const deltaPts = task.done ? 15 : (wasDone ? -15 : 0);
-              const deltaXp = task.done ? 15 : (wasDone ? -15 : 0);
-              addPointsSafely(deltaPts);
-              addXpSafely(deltaXp);
-              if (task.done) {
-                const reason = `إتمام مهمة: ${task.title}`;
-                const groupId = logAchievement(reason, "task", 15, 0, "Live", 15);
-                recordEarnedPoints(15, reason, "task", { groupId, xp: 15 });
-                recordLectureOrAchievement(`${reason} (+15 نقطة)`, "achievement", "مهمة منجزة", { groupId, points: 15, xp: 15 });
-                publishPointsChange(15, reason, state.points, 0);
-                scheduleSpacedReview(task.title, "مهمة منجزة");
-                playCheerSound("focus");
-                showToast(`مهمة مكتملة! +15 نقطة`);
-              } else if (wasDone) {
-                const reason = `إلغاء إتمام مهمة: ${task.title}`;
-                logAchievement(reason, "task_undo", -15, 0, "Live", -15);
-                publishPointsChange(-15, reason, state.points, 0);
-                showToast(`تم إلغاء إتمام المهمة وخصم 15 نقطة`);
-              }
-              saveAndSync();
-            });
-          });
-
-          taskListEl.querySelectorAll("[data-del-task]").forEach((btn) => {
-            btn.addEventListener("click", () => {
-              const targetId = btn.dataset.delTask;
-              state.tasks = (state.tasks || []).filter((x) => x.id !== targetId);
-              stampLocalMutation();
-              saveAndSync(true);
-              showToast("تم حذف المهمة");
-            });
-          });
-        }
-
-        const revEl = document.getElementById("spacedReviewList");
-        const activeReviews = (state.spacedReviews || []).filter((r) => !r.dismissed);
-        if (!activeReviews.length) {
-          revEl.innerHTML = `<div class="log-meta">ستظهر هنا تذكيرات المراجعة (بعد 1، 3، 7 أيام) عند إتمام المهام أو الجلسات أو المحاضرات.</div>`;
-        } else {
-          const now = Date.now();
-          revEl.innerHTML = activeReviews
-            .slice(0, 6)
-            .map((r) => {
-              const stage = now >= r.due7d ? "مراجعة 7 أيام" : now >= r.due3d ? "مراجعة 3 أيام" : "مراجعة بعد يوم";
-              return `
-                <div class="item-row">
-                  <div>
-                    <div style="font-weight:700;">🔁 ${escapeHtml(r.title)}</div>
-                    <div class="log-meta">${stage} • مصدر: ${escapeHtml(r.source)}</div>
-                  </div>
-                  <div style="display:flex;gap:5px;">
-                    <button type="button" class="btn btn-sm btn-good" data-done-rev="${escapeHtml(r.id)}">تمت (+10 ن)</button>
-                    <button type="button" class="btn btn-sm btn-danger" data-dismiss-rev="${escapeHtml(r.id)}">✕</button>
-                  </div>
-                </div>
-              `;
-            })
-            .join("");
-
-          revEl.querySelectorAll("[data-done-rev]").forEach((btn) => {
-            btn.addEventListener("click", () => {
-              const item = state.spacedReviews.find((x) => x.id === btn.dataset.doneRev);
-              if (!item) return;
-              item.dismissed = true;
-              addPointsSafely(10);
-              addXpSafely(10);
-              const reason = `مراجعة متباعدة: ${item.title}`;
-              const groupId = logAchievement(reason, "review", 10, 0, "Live", 10);
-              recordEarnedPoints(10, reason, "review", { groupId, xp: 10 });
-              recordLectureOrAchievement(`${reason} (+10 نقاط)`, "achievement", "مراجعة متباعدة", { groupId, points: 10, xp: 10 });
-              publishPointsChange(10, reason, state.points, 0);
-              playCheerSound("focus");
-              saveAndSync();
-              showToast(`تم تسجيل المراجعة المتباعدة (+10 نقاط)`);
-            });
-          });
-
-          revEl.querySelectorAll("[data-dismiss-rev]").forEach((btn) => {
-            btn.addEventListener("click", () => {
-              const item = state.spacedReviews.find((x) => x.id === btn.dataset.dismissRev);
-              if (item) item.dismissed = true;
-              saveAndSync();
-            });
-          });
-        }
-      }
-
-      document.getElementById("taskForm").addEventListener("submit", (e) => {
-        e.preventDefault();
-        const input = document.getElementById("taskTitleInput");
-        const title = input.value.trim();
-        if (!title) return;
-        state.tasks = Array.isArray(state.tasks) ? [...state.tasks] : [];
-        state.tasks.unshift({ id: "t_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5), title, done: false });
-        input.value = "";
-        stampLocalMutation();
-        saveAndSync(true);
-        showToast("تمت إضافة المهمة");
-      });
-
-      function computeLectureProgress(lec) {
-        const chunks = Array.isArray(lec.chunks) && lec.chunks.length ? lec.chunks : [Boolean(lec.done)];
-        const doneCount = chunks.filter(Boolean).length;
-        return { doneCount, totalCount: chunks.length, allDone: doneCount === chunks.length };
-      }
-
-      function renderSubjects() {
-        const container = document.getElementById("subjectsContainer");
-        if (!state.subjects.length) {
-          container.innerHTML = `<div class="log-meta">لا توجد مواد بعد. أضف مادة جديدة للبدء.</div>`;
+        if (!Array.isArray(state.lecturesAchievementsLog) || !state.lecturesAchievementsLog.length) {
+          showToast("سجل الإنجازات والمحاضرات فارغ بالفعل");
           return;
         }
-
-        container.innerHTML = state.subjects
-          .map((sub) => {
-            const lectures = sub.lectures || [];
-            let totalUnits = 0;
-            let doneUnits = 0;
-            lectures.forEach((l) => {
-              const p = computeLectureProgress(l);
-              totalUnits += p.totalCount;
-              doneUnits += p.doneCount;
-            });
-            const pct = totalUnits > 0 ? Math.round((doneUnits / totalUnits) * 100) : 0;
-
-            return `
-              <div class="subject-card">
-                <div class="subject-head">
-                  <div>
-                    <strong style="font-size:0.95rem;">${escapeHtml(sub.name)}</strong>
-                    <span class="pill" style="margin-right:6px;">${pct}% مكتمل (${doneUnits}/${totalUnits})</span>
-                  </div>
-                  <button type="button" class="btn btn-sm btn-danger" data-del-sub="${escapeHtml(sub.id)}">حذف المادة</button>
-                </div>
-                <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
-
-                <form class="form-row add-lec-form" data-sub-id="${escapeHtml(sub.id)}" style="margin-bottom:6px;">
-                  <input class="input lec-title-input" type="text" placeholder="عنوان المحاضرة..." required />
-                  <select class="input lec-parts-select" style="max-width:165px;" aria-label="طريقة إنجاز المحاضرة">
-                    <option value="1">جزء واحد (مرة واحدة)</option>
-                    <option value="2">مقسمة إلى 2 أجزاء</option>
-                    <option value="3">مقسمة إلى 3 أجزاء</option>
-                    <option value="4">مقسمة إلى 4 أجزاء</option>
-                  </select>
-                  <button type="submit" class="btn btn-sm btn-good">+ محاضرة</button>
-                </form>
-
-                <div class="lecture-list">
-                  ${lectures
-                    .map((lec) => {
-                      const chunks = Array.isArray(lec.chunks) && lec.chunks.length ? lec.chunks : [Boolean(lec.done)];
-                      const prog = computeLectureProgress(lec);
-                      const isSinglePart = prog.totalCount === 1;
-                      return `
-                        <div class="item-row" style="flex-direction:column;align-items:stretch;">
-                          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                            <label class="item-check">
-                              <input type="checkbox" data-sub-id="${escapeHtml(sub.id)}" data-lec-id="${escapeHtml(lec.id)}" ${prog.allDone ? "checked" : ""} />
-                              <span class="${prog.allDone ? "done-text" : ""}">${escapeHtml(lec.title)}</span>
-                              <span class="pill ${isSinglePart ? "" : "warn"}">${isSinglePart ? "جزء واحد (+20 ن)" : `${prog.doneCount}/${prog.totalCount} أجزاء`}</span>
-                            </label>
-                            <button type="button" class="btn btn-sm btn-danger" data-del-lec="${escapeHtml(sub.id)}::${escapeHtml(lec.id)}" aria-label="حذف المحاضرة">✕</button>
-                          </div>
-                          ${!isSinglePart ? `
-                            <div class="chunk-box">
-                              <div class="log-meta">أجزاء المحاضرة (كل جزء = +10 نقاط، وإتمام كل الأجزاء = +20 نقطة إضافية):</div>
-                              <div class="chunk-pills">
-                                ${chunks.map((cDone, idx) => `<button type="button" class="chunk-btn ${cDone ? "done" : ""}" data-chunk-toggle="${escapeHtml(sub.id)}::${escapeHtml(lec.id)}::${idx}">${cDone ? "✓" : "○"} جزء ${idx + 1}</button>`).join("")}
-                              </div>
-                            </div>
-                          ` : ""}
-                        </div>
-                      `;
-                    })
-                    .join("")}
-                </div>
-              </div>
-            `;
-          })
-          .join("");
-
-        container.querySelectorAll(".add-lec-form").forEach((form) => {
-          form.addEventListener("submit", (e) => {
-            e.preventDefault();
-            const sub = state.subjects.find((s) => s.id === form.dataset.subId);
-            if (!sub) return;
-            const titleInput = form.querySelector(".lec-title-input");
-            const partsSelect = form.querySelector(".lec-parts-select");
-            const title = titleInput.value.trim();
-            const parts = Math.max(1, Math.min(4, parseInt(partsSelect.value, 10) || 1));
-            if (!title) return;
-            sub.lectures = Array.isArray(sub.lectures) ? [...sub.lectures] : [];
-            sub.lectures.push({
-              id: "l_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
-              title,
-              done: false,
-              chunks: Array.from({ length: parts }, () => false)
-            });
-            titleInput.value = "";
-            stampLocalMutation();
-            saveAndSync(true);
-            showToast("تمت إضافة المحاضرة");
-          });
-        });
-
-        container.querySelectorAll("[data-chunk-toggle]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const [subId, lecId, idxStr] = btn.dataset.chunkToggle.split("::");
-            const idx = Number(idxStr);
-            const sub = state.subjects.find((s) => s.id === subId);
-            const lec = sub?.lectures?.find((l) => l.id === lecId);
-            if (!lec || !Array.isArray(lec.chunks) || lec.chunks[idx] == null) return;
-
-            const wasAllDone = computeLectureProgress(lec).allDone;
-            const nextVal = !lec.chunks[idx];
-            lec.chunks[idx] = nextVal;
-            const nowProg = computeLectureProgress(lec);
-            lec.done = nowProg.allDone;
-
-            updateStreakOnActivity();
-            let deltaPts = nextVal ? 10 : -10;
-            let deltaXp = nextVal ? 10 : -10;
-            let msg = nextVal ? `أنجزت الجزء ${idx + 1} من "${lec.title}" (+10 نقاط)` : `تم إلغاء الجزء ${idx + 1} (-10 نقاط)`;
-
-            if (!wasAllDone && nowProg.allDone) {
-              deltaPts += 20;
-              deltaXp += 20;
-              scheduleSpacedReview(`${sub.name} — ${lec.title}`, "محاضرة مكتملة");
-              msg = `أتممت كل أجزاء "${lec.title}"! (+30 نقطة إجمالية)`;
-            } else if (wasAllDone && !nowProg.allDone) {
-              deltaPts -= 20;
-              deltaXp -= 20;
-            }
-
-            addPointsSafely(deltaPts);
-            addXpSafely(deltaXp);
-            const groupId = logAchievement(`${msg} (${sub.name})`, "lecture_chunk", deltaPts, 0, "Live", deltaXp);
-            if (deltaPts > 0) {
-              recordEarnedPoints(deltaPts, `${msg} (${sub.name})`, "lecture", { groupId, xp: deltaXp });
-              recordLectureOrAchievement(`${msg} (${sub.name}) (+${deltaPts} نقطة)`, "lecture", sub.name, { groupId, points: deltaPts, xp: deltaXp });
-            }
-            publishPointsChange(deltaPts, `${msg} (${sub.name})`, state.points, 0);
-            playCheerSound("focus");
-            saveAndSync();
-            showToast(msg);
-          });
-        });
-
-        container.querySelectorAll("input[type='checkbox'][data-lec-id]").forEach((cb) => {
-          cb.addEventListener("change", () => {
-            const sub = state.subjects.find((s) => s.id === cb.dataset.subId);
-            const lec = sub?.lectures?.find((l) => l.id === cb.dataset.lecId);
-            if (!lec) return;
-            const chunks = Array.isArray(lec.chunks) && lec.chunks.length ? lec.chunks : [Boolean(lec.done)];
-            const prevDoneCount = chunks.filter(Boolean).length;
-            const wasAllDone = prevDoneCount === chunks.length;
-            const targetDone = cb.checked;
-
-            lec.chunks = chunks.map(() => targetDone);
-            lec.done = targetDone;
-            updateStreakOnActivity();
-
-            let deltaPts = 0;
-            let deltaXp = 0;
-            if (targetDone && !wasAllDone) {
-              const remainingChunks = Math.max(0, chunks.length - prevDoneCount);
-              deltaPts = remainingChunks * 10 + 20;
-              deltaXp = remainingChunks * 10 + 20;
-              addPointsSafely(deltaPts);
-              addXpSafely(deltaXp);
-              const reason = `إتمام محاضرة: ${lec.title} (${sub.name})`;
-              const groupId = logAchievement(reason, "lecture", deltaPts, 0, "Live", deltaXp);
-              recordEarnedPoints(deltaPts, reason, "lecture", { groupId, xp: deltaXp });
-              recordLectureOrAchievement(`${reason} (+${deltaPts} نقطة)`, "lecture", sub.name, { groupId, points: deltaPts, xp: deltaXp });
-              publishPointsChange(deltaPts, reason, state.points, 0);
-              scheduleSpacedReview(`${sub.name} — ${lec.title}`, "محاضرة منجزة");
-              playCheerSound("focus");
-              showToast(`تم إتمام المحاضرة! +${deltaPts} نقطة`);
-            } else if (!targetDone && wasAllDone) {
-              deltaPts = -(chunks.length * 10 + 20);
-              deltaXp = -(chunks.length * 10 + 20);
-              addPointsSafely(deltaPts);
-              addXpSafely(deltaXp);
-              const reason = `إلغاء إتمام محاضرة: ${lec.title} (${sub.name})`;
-              logAchievement(reason, "lecture_undo", deltaPts, 0, "Live", deltaXp);
-              publishPointsChange(deltaPts, reason, state.points, 0);
-              showToast(`تم إلغاء إتمام المحاضرة وخصم ${Math.abs(deltaPts)} نقطة`);
-            }
-            saveAndSync();
-          });
-        });
-
-        container.querySelectorAll("[data-del-lec]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const [subId, lecId] = btn.dataset.delLec.split("::");
-            const sub = state.subjects.find((s) => s.id === subId);
-            if (!sub) return;
-            sub.lectures = (sub.lectures || []).filter((l) => l.id !== lecId);
-            stampLocalMutation();
-            saveAndSync(true);
-            showToast("تم حذف المحاضرة");
-          });
-        });
-
-        container.querySelectorAll("[data-del-sub]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            state.subjects = (state.subjects || []).filter((s) => s.id !== btn.dataset.delSub);
-            stampLocalMutation();
-            saveAndSync(true);
-            showToast("تم حذف المادة");
-          });
-        });
-      }
-
-      document.getElementById("subjectForm").addEventListener("submit", (e) => {
-        e.preventDefault();
-        const input = document.getElementById("subjectNameInput");
-        const name = input.value.trim();
-        if (!name) return;
-        state.subjects = Array.isArray(state.subjects) ? [...state.subjects] : [];
-        state.subjects.push({ id: "s_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5), name, lectures: [] });
-        input.value = "";
-        stampLocalMutation();
-        saveAndSync(true);
-        showToast("تمت إضافة المادة");
+        capturePreEditSnapshot("قبل مسح سجل المحاضرات والإنجازات");
+        state.lecturesAchievementsLog = [];
+        saveAndSync();
+        showToast("تم مسح سجل الإنجازات والمحاضرات بنجاح");
       });
 
+      document.getElementById("hardResetAllBtn").addEventListener("click", () => {
+        const ok = window.confirm("هل أنت متأكد من التصفير الشامل لكل الساعات والنقاط والإنجازات والبدء من الصفر؟");
+        if (!ok) return;
+        hardResetAllData();
+      });
+
+      document.getElementById("downloadRecapBtn").addEventListener("click", async () => {
+        const card = document.getElementById("weeklyRecapCard");
+        if (!window.html2canvas || !card) return;
+        try {
+          const canvas = await html2canvas(card, { backgroundColor: "#0f172a", scale: 2 });
+          const link = document.createElement("a");
+          link.download = `mozakra-recap-${todayISO()}.png`;
+          link.href = canvas.toDataURL("image/png");
+          link.click();
+          showToast("تم تحميل صورة ملخص الأسبوع!");
+        } catch (_) {
+          showToast("تعذر تصدير الصورة حالياً");
+        }
+      });
+
+      /* =====================================================================
+         13. صلاحيات المشرف وإدارة الغرفة والتفاعلات وسجل النقاط والخصومات
+         ===================================================================== */
       function isThisDeviceChallengeHost() {
-        return myUid === AUTHORIZED_CHALLENGE_HOST_UID && localStorage.getItem(HOST_UNLOCK_KEY) === "1";
+        return myUid === AUTHORIZED_CHALLENGE_HOST_UID;
+      }
+
+      const bindOwnerUidBtn = document.getElementById("bindOwnerUidBtn");
+      function updateBindOwnerButtonUI() {
+        if (!bindOwnerUidBtn) return;
+        if (isThisDeviceChallengeHost()) {
+          bindOwnerUidBtn.className = "btn btn-sm btn-good";
+          bindOwnerUidBtn.textContent = "🛡️ مشرف مفعّل (UID)";
+          bindOwnerUidBtn.title = "هذا الجهاز مرتبط بـ UID المشرف الخاص بك";
+        } else {
+          bindOwnerUidBtn.className = "btn btn-sm";
+          bindOwnerUidBtn.textContent = "🔑 تفعيل UID المشرف";
+          bindOwnerUidBtn.title = "اضغط لربط هذا الجهاز بـ UID المشرف الخاص بك";
+        }
+      }
+
+      if (bindOwnerUidBtn) {
+        bindOwnerUidBtn.addEventListener("click", () => {
+          if (isThisDeviceChallengeHost()) {
+            showToast("🛡️ حساب المشرف (UID) مفعّل بالفعل على هذا الجهاز");
+            return;
+          }
+          const enteredUid = window.prompt("أدخل UID المشرف الخاص بك لتفعيل صلاحيات التحكم والخصم والتحدي الجماعي:");
+          if (!enteredUid) return;
+          if (enteredUid.trim() !== AUTHORIZED_CHALLENGE_HOST_UID) {
+            showToast("❌ الـ UID المدخل غير مطابق لـ UID المشرف");
+            return;
+          }
+          const oldUid = myUid;
+          localStorage.setItem(UID_KEY, AUTHORIZED_CHALLENGE_HOST_UID);
+          localStorage.setItem(HOST_UNLOCK_KEY, "1");
+          myUid = AUTHORIZED_CHALLENGE_HOST_UID;
+
+          try {
+            const oldStateRaw = localStorage.getItem("mozakra_state_v2_" + oldUid);
+            const targetStateKey = "mozakra_state_v2_" + myUid;
+            if (oldStateRaw && !localStorage.getItem(targetStateKey)) {
+              localStorage.setItem(targetStateKey, oldStateRaw);
+            }
+          } catch (_) {}
+
+          state = loadState();
+          updateBindOwnerButtonUI();
+          applyChallengeHostLockUI();
+          initFirebaseRoom(currentRoom);
+          saveAndSync(true);
+          showToast("🛡️ تم تفعيل صلاحيات المشرف (UID) بنجاح على هذا الجهاز!");
+        });
       }
 
       function applyChallengeHostLockUI() {
-        const canControl = isThisDeviceChallengeHost();
+        const isHost = isThisDeviceChallengeHost();
         const startBtn = document.getElementById("startSprintBtn");
-        const syncMembersBtn = document.getElementById("syncSprintMembersBtn");
+        const syncBtn = document.getElementById("syncSprintMembersBtn");
         const pauseBtn = document.getElementById("pauseSprintBtn");
         const cancelBtn = document.getElementById("cancelSprintBtn");
-        const sprintSelect = document.getElementById("sprintMinutesSelect");
-        const bindBtn = document.getElementById("bindOwnerUidBtn");
+        const weeklyAllBtn = document.getElementById("weeklyResetAllRoomBtn");
         const adminBox = document.getElementById("roomAdminControlBox");
-        const weeklyResetAllBtn = document.getElementById("weeklyResetAllRoomBtn");
         const clearDedBtn = document.getElementById("clearDeductionsLogBtn");
 
-        if (adminBox) {
-          adminBox.style.display = canControl ? "block" : "none";
-        }
-        if (weeklyResetAllBtn) {
-          weeklyResetAllBtn.style.display = canControl ? "inline-flex" : "none";
-        }
-        if (clearDedBtn) {
-          clearDedBtn.style.display = canControl ? "inline-flex" : "none";
+        [startBtn, syncBtn, pauseBtn, cancelBtn].forEach((btn) => {
+          if (!btn) return;
+          if (!isHost) {
+            btn.disabled = true;
+            btn.title = "مقتصر على UID المشرف فقط";
+          } else {
+            btn.title = "";
+          }
+        });
+
+        if (isHost && activeSprint) {
+          if (activeSprint.status === "active") {
+            if (startBtn) startBtn.disabled = false;
+            if (syncBtn) syncBtn.disabled = false;
+            if (pauseBtn) pauseBtn.disabled = false;
+            if (cancelBtn) cancelBtn.disabled = false;
+          } else if (activeSprint.status === "paused") {
+            if (startBtn) startBtn.disabled = false;
+            if (syncBtn) syncBtn.disabled = true;
+            if (pauseBtn) pauseBtn.disabled = true;
+            if (cancelBtn) cancelBtn.disabled = false;
+          } else {
+            if (startBtn) startBtn.disabled = false;
+            if (syncBtn) syncBtn.disabled = true;
+            if (pauseBtn) pauseBtn.disabled = true;
+            if (cancelBtn) cancelBtn.disabled = true;
+          }
+        } else if (isHost && !activeSprint) {
+          if (startBtn) startBtn.disabled = false;
+          if (syncBtn) syncBtn.disabled = true;
+          if (pauseBtn) pauseBtn.disabled = true;
+          if (cancelBtn) cancelBtn.disabled = true;
         }
 
-        if (startBtn) {
-          startBtn.disabled = !canControl;
-          startBtn.title = canControl ? "بدء التحدي الجماعي" : "مقتصر على UID المشرف الخاص بك";
+        if (weeklyAllBtn) {
+          weeklyAllBtn.style.display = isHost ? "inline-flex" : "none";
         }
-        if (syncMembersBtn) {
-          const hasActive = Boolean(activeSprint && activeSprint.status === "active");
-          syncMembersBtn.disabled = !canControl || !hasActive;
-          syncMembersBtn.title = canControl ? "مزامنة مؤقت التحدي الجماعي مع مؤقتات الأعضاء" : "مقتصر على UID المشرف الخاص بك";
+        if (adminBox) {
+          adminBox.style.display = isHost ? "block" : "none";
         }
-        if (pauseBtn) {
-          const canPause = canControl && Boolean(activeSprint && activeSprint.status === "active");
-          pauseBtn.disabled = !canPause;
-          pauseBtn.title = canControl ? "إيقاف التحدي مؤقتاً" : "مقتصر على UID المشرف الخاص بك";
+        if (clearDedBtn) {
+          clearDedBtn.style.display = isHost ? "inline-flex" : "none";
         }
-        if (cancelBtn) {
-          const canCancel = canControl && Boolean(activeSprint && (activeSprint.status === "active" || activeSprint.status === "paused"));
-          cancelBtn.disabled = !canCancel;
-          cancelBtn.title = canControl ? "إلغاء التحدي" : "مقتصر على UID المشرف الخاص بك";
+        updateBindOwnerButtonUI();
+      }
+
+      const APPLIED_ADMIN_CMDS_KEY = "mozakra_applied_admin_cmds_v1_" + myUid;
+      function hasAppliedAdminCmd(cmdId) {
+        if (!cmdId) return false;
+        try {
+          const arr = JSON.parse(localStorage.getItem(APPLIED_ADMIN_CMDS_KEY) || "[]");
+          return Array.isArray(arr) && arr.includes(cmdId);
+        } catch (_) {
+          return false;
         }
-        if (sprintSelect) {
-          sprintSelect.disabled = !canControl;
-        }
-        if (bindBtn) {
-          if (canControl) {
-            bindBtn.textContent = "🛡️ وضع المشرف مفعّل";
-            bindBtn.className = "btn btn-sm btn-good";
-          } else {
-            bindBtn.textContent = "🔑 تفعيل UID المشرف";
-            bindBtn.className = "btn btn-sm";
+      }
+
+      function markAdminCmdApplied(cmdId) {
+        if (!cmdId) return;
+        try {
+          const arr = JSON.parse(localStorage.getItem(APPLIED_ADMIN_CMDS_KEY) || "[]");
+          const list = Array.isArray(arr) ? arr : [];
+          if (!list.includes(cmdId)) {
+            list.push(cmdId);
+            localStorage.setItem(APPLIED_ADMIN_CMDS_KEY, JSON.stringify(list.slice(-100)));
           }
+        } catch (_) {}
+      }
+
+      function applyIncomingAdminCommand(cmd) {
+        if (!cmd || !cmd.cmdId || hasAppliedAdminCmd(cmd.cmdId)) return;
+        const cmdAgeMs = Date.now() - (Number(cmd.ts) || 0);
+        if (cmdAgeMs > 24 * 60 * 60 * 1000) {
+          markAdminCmdApplied(cmd.cmdId);
+          return;
         }
-        if (canControl) {
-          populateAdminMemberSelect();
+
+        markAdminCmdApplied(cmd.cmdId);
+
+        if (cmd.action === "weekly_reset_all") {
+          performWeeklyReset(false, cmd.reason || "تصفير أسبوعي شامل من المشرف");
+          showToast("🔄 قام المشرف بإجراء تصفير أسبوعي شامل للغرفة");
+          return;
+        }
+
+        if (cmd.targetUid && cmd.targetUid !== myUid) return;
+
+        capturePreEditSnapshot("قبل تعديل رصيد من المشرف");
+
+        if (cmd.action === "zero_points") {
+          const oldPts = Number(state.points) || 0;
+          state.points = 0;
+          state.adminAdjustVersion = (Number(state.adminAdjustVersion) || 0) + 1;
+          recordAdminBalanceMutation(myUid, -oldPts, 0, cmd.cmdId, cmd.reason || "تصفير نقاط من المشرف");
+          saveAndSync();
+          showToast(`🔄 قام المشرف بتصفير نقاطك (${cmd.reason || "تعديل إداري"})`);
+          return;
+        }
+
+        if (cmd.action === "adjust_balance") {
+          const deltaPts = Number(cmd.deltaPoints) || 0;
+          const deltaMins = Number(cmd.deltaMinutes) || 0;
+          if (deltaPts !== 0) {
+            state.points = Math.max(0, Math.round(((Number(state.points) || 0) + deltaPts) * 100) / 100);
+          }
+          if (deltaMins !== 0) {
+            if (deltaMins > 0) {
+              const tKey = todayISO();
+              state.studyMinutesByDay[tKey] = (Number(state.studyMinutesByDay[tKey]) || 0) + deltaMins;
+            } else {
+              deductStudyMinutesSafely(Math.abs(deltaMins), todayISO());
+            }
+          }
+          state.adminAdjustVersion = (Number(state.adminAdjustVersion) || 0) + 1;
+          recordAdminBalanceMutation(myUid, deltaPts, deltaMins, cmd.cmdId, cmd.reason || "تعديل رصيد من المشرف");
+          saveAndSync();
+          const signTxt = deltaPts >= 0 ? `+${deltaPts}` : `${deltaPts}`;
+          showToast(`🛡️ تم تعديل رصيدك من المشرف (${signTxt} نقطة) — السبب: ${cmd.reason || "تعديل إداري"}`);
         }
       }
 
@@ -5381,84 +5090,21 @@
         const sel = document.getElementById("adminTargetMemberSelect");
         if (!sel) return;
         const prevVal = sel.value;
-        const allMembers = Object.values(remoteMembers || {}).filter((m) => m && m.uid);
-        const optionsHtml = [`<option value="">اختر عضو الغرفة...</option>`];
-        allMembers.forEach((m) => {
-          const tag = m.uid === myUid ? " (أنت)" : "";
-          optionsHtml.push(`<option value="${escapeHtml(m.uid)}">${escapeHtml(m.name || "عضو")}${tag} — ${Number(m.points) || 0} ن</option>`);
+        const membersArr = Object.values(remoteMembers || {}).filter((m) => m && m.uid);
+        const optionsHtml = ['<option value="">اختر عضو الغرفة...</option>'];
+        membersArr.forEach((m) => {
+          const label = `${m.name || "متنافس"} (${Number(m.points) || 0} ن • ${((Number(m.weeklyMinutes) || 0) / 60).toFixed(1)} س)${m.uid === myUid ? " [أنت]" : ""}`;
+          optionsHtml.push(`<option value="${escapeHtml(m.uid)}">${escapeHtml(label)}</option>`);
         });
         sel.innerHTML = optionsHtml.join("");
-        if (prevVal && allMembers.some((m) => m.uid === prevVal)) {
+        if (prevVal && membersArr.some((m) => m.uid === prevVal)) {
           sel.value = prevVal;
-        } else if (allMembers.length > 0) {
-          sel.value = allMembers[0].uid;
         }
-      }
-
-      const APPLIED_ADMIN_CMDS_KEY = "mozakra_applied_admin_cmds_v1_" + myUid;
-      function getAppliedAdminCmdsSet() {
-        try {
-          const raw = localStorage.getItem(APPLIED_ADMIN_CMDS_KEY);
-          const arr = raw ? JSON.parse(raw) : [];
-          return new Set(Array.isArray(arr) ? arr : []);
-        } catch (_) {
-          return new Set();
-        }
-      }
-
-      function markAdminCmdApplied(cmdId) {
-        if (!cmdId) return;
-        const set = getAppliedAdminCmdsSet();
-        set.add(cmdId);
-        try {
-          localStorage.setItem(APPLIED_ADMIN_CMDS_KEY, JSON.stringify(Array.from(set).slice(-120)));
-        } catch (_) {}
-      }
-
-      function applyIncomingAdminCommand(cmd) {
-        if (!cmd || !cmd.cmdId) return;
-        const appliedSet = getAppliedAdminCmdsSet();
-        if (appliedSet.has(cmd.cmdId)) return;
-        markAdminCmdApplied(cmd.cmdId);
-
-        if (cmd.action === "weekly_reset_all") {
-          performWeeklyReset(false, cmd.reason || `تصفير أسبوعي جماعي للكل بواسطة ${cmd.byAdminName || "المشرف"}`);
-          showToast(`🌐 نفّذ ${cmd.byAdminName || "المشرف"} تصفير أسبوعي شامل للغرفة`);
-          return;
-        }
-
-        if (cmd.action === "remove_member") {
-          showToast(`⚠️ تم إرسال أمر إزالة العضوية من الغرفة بواسطة ${cmd.byAdminName || "المشرف"}`);
-          return;
-        }
-
-        const ptsDelta = Number(cmd.pointsDelta) || 0;
-        const minsDelta = Number(cmd.minutesDelta) || 0;
-        const reasonText = cmd.reason || (ptsDelta < 0 ? "خصم نقاط بواسطة المشرف" : "إضافة نقاط بواسطة المشرف");
-
-        if (cmd.action === "zero_points") {
-          state.points = 0;
-        } else if (ptsDelta !== 0) {
-          state.points = Math.max(0, Math.round(((Number(state.points) || 0) + ptsDelta) * 100) / 100);
-        }
-
-        if (minsDelta !== 0) {
-          const tKey = todayISO();
-          const curDayMins = Number(state.studyMinutesByDay?.[tKey]) || 0;
-          const nextDayMins = Math.max(0, curDayMins + minsDelta);
-          state.studyMinutesByDay = { ...(state.studyMinutesByDay || {}), [tKey]: nextDayMins };
-        }
-
-        state.adminAdjustVersion = (Number(state.adminAdjustVersion) || 0) + 1;
-        recordAdminBalanceMutation(myUid, ptsDelta, minsDelta, cmd.cmdId, reasonText);
-
-        saveAndSync(true);
-        showToast(`🛡️ تم تطبيق تعديل من المشرف (${cmd.byAdminName || "المشرف"}): ${reasonText}`);
       }
 
       function dispatchAdminActionToTarget(actionType) {
         if (!isThisDeviceChallengeHost()) {
-          showToast("🔒 تحكم المشرف مقتصر على الـ UID الخاص بك فقط");
+          showToast("🔒 هذه الصلاحية مخصصة لـ UID المشرف فقط");
           return;
         }
         const sel = document.getElementById("adminTargetMemberSelect");
@@ -5468,159 +5114,106 @@
 
         const targetUid = (sel?.value || "").trim();
         if (!targetUid) {
-          showToast("اختر العضو المستهدف أولاً");
-          return;
-        }
-        const targetMember = remoteMembers[targetUid];
-        if (!targetMember) {
-          showToast("تعذر العثور على بيانات العضو في الغرفة");
+          showToast("اختر العضو أولاً من القائمة");
           return;
         }
 
-        const rawPts = Math.max(0, Math.abs(Number(ptsInput?.value) || 0));
-        const rawMins = Math.max(0, Math.abs(Number(minsInput?.value) || 0));
-        const customReason = (reasonInput?.value || "").trim();
+        const targetMember = remoteMembers[targetUid] || { uid: targetUid, name: "عضو الغرفة", points: 0, weeklyMinutes: 0 };
+        const rawPts = Math.max(0, Number(ptsInput?.value) || 0);
+        const rawMins = Math.max(0, Math.round(Number(minsInput?.value) || 0));
+        const reasonText = (reasonInput?.value || "").trim() || (
+          actionType === "add" ? "إضافة نقاط/ساعات من المشرف" :
+          actionType === "deduct" ? "خصم نقاط/ساعات من المشرف" :
+          "تصفير نقاط العضو من المشرف"
+        );
 
-        let deltaPts = 0;
-        let deltaMins = 0;
-        let reasonLabel = "";
-
-        if (actionType === "add") {
-          if (rawPts <= 0 && rawMins <= 0) {
-            showToast("أدخل عدد النقاط أو الدقائق المراد إضافتها");
-            return;
-          }
-          deltaPts = rawPts;
-          deltaMins = rawMins;
-          reasonLabel = customReason || `إضافة بواسطة المشرف (${state.profile.name})`;
-        } else if (actionType === "deduct") {
-          if (rawPts <= 0 && rawMins <= 0) {
-            showToast("أدخل عدد النقاط أو الدقائق المراد خصمها");
-            return;
-          }
-          deltaPts = -rawPts;
-          deltaMins = -rawMins;
-          reasonLabel = customReason || `خصم بواسطة المشرف (${state.profile.name})`;
-        } else if (actionType === "zero_points") {
-          const curPts = Number(targetMember.points) || 0;
-          deltaPts = -curPts;
-          deltaMins = 0;
-          reasonLabel = customReason || `تصفير نقاط العضو بواسطة المشرف (${state.profile.name})`;
-        } else if (actionType === "remove_member") {
-          const cmdId = "adm_rem_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
-          const nowTs = Date.now();
-          markAdminCmdApplied(cmdId);
-
-          delete remoteMembers[targetUid];
-          try {
-            localStorage.setItem(ROOM_FALLBACK_PREFIX + currentRoom, JSON.stringify(remoteMembers));
-          } catch (_) {}
-
-          if (dbMembersRef && typeof dbMembersRef.child === "function") {
-            dbMembersRef.child(targetUid).remove().catch(() => {});
-          } else {
-            fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/members/${encodeURIComponent(targetUid)}`), {
-              method: "DELETE"
-            }).catch(() => {});
-          }
-
-          if (dbRoomRef) {
-            dbRoomRef.child("admin_adjustments").child(targetUid).set({
-              cmdId,
-              action: "remove_member",
-              byAdminUid: myUid,
-              byAdminName: state.profile.name,
-              ts: nowTs
-            }).catch(() => {});
-          }
-
-          pushRoomEvent(`🗑️ قام المشرف ${state.profile.name} بحذف ${targetMember.name || "عضو"} من الغرفة.`, "admin_remove");
-          renderLeaderboardAndHonor();
-          showToast(`تم حذف ${targetMember.name || "العضو"} من الغرفة`);
+        if (actionType !== "zero" && rawPts <= 0 && rawMins <= 0) {
+          showToast("أدخل عدد النقاط أو الدقائق أولاً");
           return;
         }
 
         const cmdId = "adm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+        let deltaPts = 0;
+        let deltaMins = 0;
+        let nextPts = Number(targetMember.points) || 0;
+        let nextMins = Number(targetMember.weeklyMinutes) || 0;
+
+        if (actionType === "add") {
+          deltaPts = rawPts;
+          deltaMins = rawMins;
+          nextPts = Math.round((nextPts + deltaPts) * 100) / 100;
+          nextMins = Math.max(0, nextMins + deltaMins);
+        } else if (actionType === "deduct") {
+          deltaPts = -rawPts;
+          deltaMins = -rawMins;
+          nextPts = Math.max(0, Math.round((nextPts + deltaPts) * 100) / 100);
+          nextMins = Math.max(0, nextMins + deltaMins);
+        } else if (actionType === "zero") {
+          deltaPts = -nextPts;
+          nextPts = 0;
+        }
+
+        const nextVer = (Number(targetMember.adminAdjustVersion) || 0) + 1;
         const nowTs = Date.now();
-        markAdminCmdApplied(cmdId);
 
-        const currentMemberPts = Number(targetMember.points) || 0;
-        const currentMemberMins = Number(targetMember.weeklyMinutes) || 0;
-        const nextMemberPts = actionType === "zero_points" ? 0 : Math.max(0, Math.round((currentMemberPts + deltaPts) * 100) / 100);
-        const nextMemberMins = Math.max(0, Math.round(currentMemberMins + deltaMins));
-        const nextAdminVer = (Number(targetMember.adminAdjustVersion) || 0) + 1;
+        recordAdminBalanceMutation(targetUid, deltaPts, deltaMins, cmdId, reasonText);
 
-        recordAdminBalanceMutation(targetUid, deltaPts, deltaMins, cmdId, reasonLabel);
-
-        const updatedMember = {
-          ...targetMember,
-          points: nextMemberPts,
-          weeklyMinutes: nextMemberMins,
-          weeklyHours: Number((nextMemberMins / 60).toFixed(2)),
-          adminAdjustVersion: nextAdminVer,
-          updatedAt: nowTs
-        };
-        remoteMembers[targetUid] = updatedMember;
+        if (remoteMembers[targetUid]) {
+          remoteMembers[targetUid] = {
+            ...remoteMembers[targetUid],
+            points: nextPts,
+            weeklyMinutes: nextMins,
+            weeklyHours: Number((nextMins / 60).toFixed(2)),
+            adminAdjustVersion: nextVer,
+            updatedAt: nowTs
+          };
+        }
 
         if (targetUid === myUid) {
-          state.points = nextMemberPts;
-          state.adminAdjustVersion = nextAdminVer;
-          if (deltaMins !== 0) {
-            const tKey = todayISO();
-            const curDayMins = Number(state.studyMinutesByDay?.[tKey]) || 0;
-            state.studyMinutesByDay = { ...(state.studyMinutesByDay || {}), [tKey]: Math.max(0, curDayMins + deltaMins) };
-          }
-          saveAndSync(true);
+          applyIncomingAdminCommand({
+            cmdId,
+            targetUid,
+            action: actionType === "zero" ? "zero_points" : "adjust_balance",
+            deltaPoints: deltaPts,
+            deltaMinutes: deltaMins,
+            reason: reasonText,
+            ts: nowTs
+          });
         } else {
-          try {
-            localStorage.setItem(ROOM_FALLBACK_PREFIX + currentRoom, JSON.stringify(remoteMembers));
-          } catch (_) {}
-          if (dbMembersRef && typeof dbMembersRef.child === "function") {
-            dbMembersRef.child(targetUid).update({
-              points: nextMemberPts,
-              weeklyMinutes: nextMemberMins,
-              weeklyHours: Number((nextMemberMins / 60).toFixed(2)),
-              adminAdjustVersion: nextAdminVer,
-              updatedAt: nowTs
-            }).catch(() => {});
-          } else {
-            fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/members/${encodeURIComponent(targetUid)}`), {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                points: nextMemberPts,
-                weeklyMinutes: nextMemberMins,
-                weeklyHours: Number((nextMemberMins / 60).toFixed(2)),
-                adminAdjustVersion: nextAdminVer,
-                updatedAt: nowTs
-              })
-            }).catch(() => {});
-          }
-
+          const cmdPayload = {
+            cmdId,
+            targetUid,
+            action: actionType === "zero" ? "zero_points" : "adjust_balance",
+            deltaPoints: deltaPts,
+            deltaMinutes: deltaMins,
+            reason: reasonText,
+            byUid: myUid,
+            ts: nowTs
+          };
           if (dbRoomRef) {
-            dbRoomRef.child("admin_adjustments").child(targetUid).set({
-              cmdId,
-              action: actionType,
-              pointsDelta: deltaPts,
-              minutesDelta: deltaMins,
-              reason: reasonLabel,
-              byAdminUid: myUid,
-              byAdminName: state.profile.name,
-              ts: nowTs
+            dbRoomRef.child("admin_adjustments").child(targetUid).set(cmdPayload).catch(() => {});
+            dbRoomRef.child("members").child(targetUid).update({
+              points: nextPts,
+              weeklyMinutes: nextMins,
+              weeklyHours: Number((nextMins / 60).toFixed(2)),
+              adminAdjustVersion: nextVer,
+              updatedAt: nowTs
             }).catch(() => {});
           } else {
             fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/admin_adjustments/${encodeURIComponent(targetUid)}`), {
               method: "PUT",
               headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(cmdPayload)
+            }).catch(() => {});
+            fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/members/${encodeURIComponent(targetUid)}`), {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                cmdId,
-                action: actionType,
-                pointsDelta: deltaPts,
-                minutesDelta: deltaMins,
-                reason: reasonLabel,
-                byAdminUid: myUid,
-                byAdminName: state.profile.name,
-                ts: nowTs
+                points: nextPts,
+                weeklyMinutes: nextMins,
+                weeklyHours: Number((nextMins / 60).toFixed(2)),
+                adminAdjustVersion: nextVer,
+                updatedAt: nowTs
               })
             }).catch(() => {});
           }
@@ -5629,24 +5222,25 @@
         const logEntry = {
           id: "pl_" + nowTs + "_" + Math.random().toString(36).slice(2, 6),
           uid: targetUid,
-          userName: targetMember.name || "عضو",
-          delta: Math.round((nextMemberPts - currentMemberPts) * 100) / 100,
-          minutesDelta: Math.round(nextMemberMins - currentMemberMins),
-          totalWeekHours: Number((nextMemberMins / 60).toFixed(1)),
-          reason: `${reasonLabel} (بواسطة ${state.profile.name})`,
-          totalAfter: nextMemberPts,
-          timeStr: new Date(nowTs).toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" }),
+          userName: targetMember.name || "عضو الغرفة",
+          delta: deltaPts,
+          minutesDelta: deltaMins,
+          totalWeekHours: Number((nextMins / 60).toFixed(1)),
+          reason: `${reasonText} (بواسطة المشرف)`,
+          totalAfter: nextPts,
+          timeStr: new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" }),
           ts: nowTs
         };
 
-        roomPointsLogs = [logEntry, ...roomPointsLogs.filter((x) => x && x.id !== logEntry.id)].slice(0, 40);
+        roomPointsLogs = [logEntry, ...roomPointsLogs].slice(0, 40);
         try {
           localStorage.setItem(POINTS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomPointsLogs));
         } catch (_) {}
-
         if (isDeductionEntry(logEntry)) {
           syncDeductionToRoom(logEntry);
         }
+        renderRoomPointsLog();
+        renderLeaderboardAndHonor();
 
         if (dbPointsLogRef) {
           dbPointsLogRef.push(logEntry).catch(() => {});
@@ -5673,41 +5267,110 @@
         if (ptsInput) ptsInput.value = "";
         if (minsInput) minsInput.value = "";
         if (reasonInput) reasonInput.value = "";
-
-        renderLeaderboardAndHonor();
-        renderRoomPointsLog();
-        showToast(`تم تحديث رصيد ${targetMember.name || "العضو"} بنجاح`);
+        showToast(`🛡️ تم تنفيذ التعديل على (${targetMember.name || "العضو"}) وتسجيله في الغرفة`);
       }
 
       document.getElementById("adminApplyAddBtn")?.addEventListener("click", () => dispatchAdminActionToTarget("add"));
       document.getElementById("adminApplyDeductBtn")?.addEventListener("click", () => dispatchAdminActionToTarget("deduct"));
-      document.getElementById("adminZeroPointsBtn")?.addEventListener("click", () => dispatchAdminActionToTarget("zero_points"));
-      document.getElementById("adminRemoveMemberBtn")?.addEventListener("click", () => dispatchAdminActionToTarget("remove_member"));
+      document.getElementById("adminZeroPointsBtn")?.addEventListener("click", () => dispatchAdminActionToTarget("zero"));
 
-      document.getElementById("bindOwnerUidBtn").addEventListener("click", () => {
-        if (isThisDeviceChallengeHost()) {
-          localStorage.removeItem(HOST_UNLOCK_KEY);
-          applyChallengeHostLockUI();
-          showToast("تم قفل صلاحية المشرف على هذا الجهاز");
+      document.getElementById("adminRemoveMemberBtn")?.addEventListener("click", () => {
+        if (!isThisDeviceChallengeHost()) {
+          showToast("🔒 هذه الصلاحية مخصصة لـ UID المشرف فقط");
           return;
         }
-        const entered = window.prompt("أدخل الـ UID الخاص بالمشرف لتفعيل صلاحيات التحكم على هذا الجهاز:");
-        if (entered === null) return;
-        const cleanEntered = entered.trim();
-        if (!cleanEntered) {
-          showToast("لم يتم إدخال أي UID");
+        const sel = document.getElementById("adminTargetMemberSelect");
+        const targetUid = (sel?.value || "").trim();
+        if (!targetUid) {
+          showToast("اختر العضو أولاً");
           return;
         }
-        if (cleanEntered === AUTHORIZED_CHALLENGE_HOST_UID) {
-          localStorage.setItem(UID_KEY, AUTHORIZED_CHALLENGE_HOST_UID);
-          localStorage.setItem(HOST_UNLOCK_KEY, "1");
-          myUid = AUTHORIZED_CHALLENGE_HOST_UID;
-          applyChallengeHostLockUI();
-          writeMyMemberToFirebase(true);
-          showToast("✅ تم تفعيل صلاحية المشرف وبدء التحدي الجماعي بنجاح");
+        if (targetUid === myUid) {
+          showToast("لا يمكنك حذف حساب المشرف الرئيسي من هنا");
+          return;
+        }
+        const removedName = remoteMembers[targetUid]?.name || "عضو";
+        delete remoteMembers[targetUid];
+        try {
+          localStorage.setItem(ROOM_FALLBACK_PREFIX + currentRoom, JSON.stringify(remoteMembers));
+        } catch (_) {}
+        if (dbMembersRef) {
+          dbMembersRef.child(targetUid).remove().catch(() => {});
         } else {
-          showToast("❌ الـ UID المدخل غير مطابق للـ UID المصرّح له");
+          fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/members/${encodeURIComponent(targetUid)}`), {
+            method: "DELETE"
+          }).catch(() => {});
         }
+        renderLeaderboardAndHonor();
+        showToast(`🗑️ تم حذف (${removedName}) من قائمة الغرفة`);
+      });
+
+      function triggerWeeklyResetForAllRoomMembers() {
+        if (!isThisDeviceChallengeHost()) {
+          showToast("🔒 التصفير الأسبوعي الشامل مقتصر على UID المشرف فقط");
+          return;
+        }
+        const ok = window.confirm("هل أنت متأكد من إجراء تصفير أسبوعي شامل لجميع أعضاء الغرفة الآن؟ (سيُحفظ الأسبوع السابق ويبقى الاستريك)");
+        if (!ok) return;
+
+        const cmdId = "wk_all_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+        const nowTs = Date.now();
+        const globalResetCmd = {
+          cmdId,
+          action: "weekly_reset_all",
+          reason: "تصفير أسبوعي شامل من المشرف",
+          byUid: myUid,
+          ts: nowTs
+        };
+
+        if (dbRoomRef) {
+          dbRoomRef.child("admin_adjustments").child("__all_weekly_reset__").set(globalResetCmd).catch(() => {});
+        } else {
+          fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/admin_adjustments/__all_weekly_reset__`), {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(globalResetCmd)
+          }).catch(() => {});
+        }
+
+        applyIncomingAdminCommand(globalResetCmd);
+      }
+
+      document.getElementById("weeklyResetAllRoomBtn")?.addEventListener("click", triggerWeeklyResetForAllRoomMembers);
+      document.getElementById("adminWeeklyResetAllBtn")?.addEventListener("click", triggerWeeklyResetForAllRoomMembers);
+
+      document.getElementById("joinRoomBtn").addEventListener("click", () => {
+        const raw = document.getElementById("roomCodeInput").value.trim().replace(/[^a-zA-Z0-9_-]/g, "_");
+        if (!raw) { showToast("أدخل رمز غرفة صالح"); return; }
+        initFirebaseRoom(raw);
+        showToast(`تم الانضمام إلى الغرفة: ${raw}`);
+      });
+
+      document.getElementById("reconnectFirebaseBtn").addEventListener("click", async () => {
+        const pill = document.getElementById("syncStatusPill");
+        if (pill) {
+          pill.className = "pill warn";
+          pill.textContent = "جاري إعادة الربط بـ Firebase...";
+        }
+        initFirebaseRoom(currentRoom);
+        const ok = await syncViaRestFallback(true);
+        if (ok) {
+          showToast("تمت إعادة الربط والمزامنة مع Firebase Realtime Database بنجاح");
+        }
+      });
+
+      document.getElementById("weeklyResetNowBtn").addEventListener("click", () => {
+        const ok = window.confirm("هل تريد أرشفة الأسبوع الحالي وتصفير نقاط وساعات وإنجازات هذا الأسبوع مع الإبقاء على الاستريك فقط؟");
+        if (!ok) return;
+        performWeeklyReset(false);
+      });
+
+      document.querySelectorAll(".quick-react-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const cheerStyle = btn.dataset.cheer || "nudge";
+          playCheerSound(cheerStyle);
+          pushRoomEvent(`${state.profile.name}: ${btn.dataset.msg}`, "reaction");
+        });
       });
 
       function renderRoomFeed() {
@@ -5717,20 +5380,20 @@
           return;
         }
         el.innerHTML = roomFeedItems
-          .map((item) => `<div><strong>${escapeHtml(item.name || "متنافس")}:</strong> ${escapeHtml(item.text || "")} <span class="log-meta">(${escapeHtml(item.timeStr || "")})</span></div>`)
+          .map((item) => `<div><strong>${escapeHtml(item.name || "عضو")}:</strong> ${escapeHtml(item.text || "")} <span class="log-meta">(${escapeHtml(item.timeStr || "")})</span></div>`)
           .join("");
       }
 
       function isDeductionEntry(entry) {
         if (!entry || typeof entry !== "object") return false;
-        const dPts = Number(entry.delta) || 0;
-        const dMins = Number(entry.minutesDelta) || 0;
+        const d = Number(entry.delta) || 0;
+        const m = Number(entry.minutesDelta) || 0;
         const r = String(entry.reason || "");
-        return dPts < 0 || dMins < 0 || r.includes("خصم") || r.includes("حذف") || r.includes("تصفير");
+        return d < 0 || m < 0 || r.includes("خصم") || r.includes("تصفير") || r.includes("حذف إنجاز");
       }
 
       function syncDeductionToRoom(entry) {
-        if (!isDeductionEntry(entry)) return;
+        if (!entry || !isDeductionEntry(entry)) return;
         const exists = roomDeductionsLogs.some((x) => x && x.id === entry.id);
         if (!exists) {
           roomDeductionsLogs = [entry, ...roomDeductionsLogs].slice(0, 40);
@@ -5746,36 +5409,40 @@
         const countPill = document.getElementById("deductionsCountPill");
         if (!listEl) return;
 
-        const mergedMap = new Map();
-        [...roomDeductionsLogs, ...roomPointsLogs].forEach((item, idx) => {
-          if (!isDeductionEntry(item)) return;
-          const key = String(item.id || `${item.uid || "u"}_${item.ts || idx}_${item.reason || ""}`);
-          if (!mergedMap.has(key)) mergedMap.set(key, item);
+        const fromDedicated = Array.isArray(roomDeductionsLogs) ? roomDeductionsLogs.filter(isDeductionEntry) : [];
+        const fromPointsLog = Array.isArray(roomPointsLogs) ? roomPointsLogs.filter(isDeductionEntry) : [];
+        const mapById = new Map();
+        [...fromDedicated, ...fromPointsLog].forEach((item, idx) => {
+          const key = String(item.id || `${item.uid || ""}_${item.ts || idx}_${item.reason || ""}`);
+          if (!mapById.has(key)) mapById.set(key, item);
         });
+        const mergedDeductions = Array.from(mapById.values()).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 40);
 
-        const dedList = Array.from(mergedMap.values()).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 30);
         if (countPill) {
-          countPill.textContent = `${dedList.length} خصم`;
+          countPill.textContent = `${mergedDeductions.length} خصم`;
         }
 
-        if (!dedList.length) {
+        if (!mergedDeductions.length) {
           listEl.innerHTML = `<div class="log-meta">لا توجد خصومات أو عمليات تصفير مسجلة في الغرفة بعد.</div>`;
           return;
         }
 
-        listEl.innerHTML = dedList
+        listEl.innerHTML = mergedDeductions
           .map((item) => {
-            const ptsVal = Number(item.delta) || 0;
-            const minsVal = Number(item.minutesDelta) || 0;
-            const ptsText = `${ptsVal > 0 ? "+" : ""}${ptsVal} نقطة`;
-            const minsText = minsVal !== 0 ? ` • ${minsVal > 0 ? "+" : ""}${minsVal} دقيقة` : "";
+            const dPts = Number(item.delta) || 0;
+            const dMins = Number(item.minutesDelta) || 0;
+            const ptsText = dPts < 0 ? `${dPts} نقطة` : `${dPts} نقطة`;
+            const minsText = dMins !== 0 ? ` • ${dMins > 0 ? "+" : ""}${dMins} دقيقة` : "";
             return `
-              <div class="points-log-row" style="border-color:rgba(251, 113, 133, 0.28);background:rgba(36, 12, 22, 0.78);">
+              <div class="points-log-row" style="border-color:rgba(251, 113, 133, 0.28);background:rgba(34, 12, 22, 0.72);">
                 <div>
-                  <div><strong>${escapeHtml(item.userName || "عضو")}</strong> — <span style="color:#fda4af;">${escapeHtml(item.reason || "خصم نقاط")}</span></div>
-                  <div class="log-meta">${escapeHtml(item.timeStr || "")} • الرصيد بعد الخصم: ${Number(item.totalAfter) || 0} نقطة</div>
+                  <div style="font-weight:800;">
+                    <span style="color:#fda4af;">${escapeHtml(item.userName || "متنافس")}</span>
+                    <span class="pill danger" style="margin-right:6px;">${ptsText}${minsText}</span>
+                  </div>
+                  <div class="log-meta" style="margin-top:2px;">السبب: ${escapeHtml(item.reason || "خصم نقاط")} • الرصيد بعد الخصم: ${Number(item.totalAfter) || 0} نقطة</div>
                 </div>
-                <span class="pill danger">${ptsText}${minsText}</span>
+                <span class="log-meta">${escapeHtml(item.timeStr || "")}</span>
               </div>
             `;
           })
@@ -5799,321 +5466,684 @@
           }).catch(() => {});
         }
         renderRoomDeductionsLog();
-        showToast("تم مسح سجل الخصومات للغرفة");
+        showToast("تم مسح سجل الخصومات بنجاح");
       });
 
       function renderRoomPointsLog() {
         const el = document.getElementById("roomPointsLogList");
         if (!el) return;
-        const uniqueLogsMap = new Map();
-        (roomPointsLogs || []).forEach((item, idx) => {
-          if (!item || typeof item !== "object") return;
-          const k = String(item.id || `${item.uid || "u"}_${item.ts || idx}_${item.delta || 0}`);
-          if (!uniqueLogsMap.has(k)) uniqueLogsMap.set(k, item);
-        });
-        const sortedLogs = Array.from(uniqueLogsMap.values()).sort((a, b) => (b.ts || 0) - (a.ts || 0));
-
-        if (!sortedLogs.length) {
+        if (!roomPointsLogs.length) {
           el.innerHTML = `<div class="log-meta">لم تُسجَّل أي حركات نقاط أو ساعات في الغرفة بعد.</div>`;
           renderRoomDeductionsLog();
           return;
         }
-
-        el.innerHTML = sortedLogs
-          .slice(0, 30)
+        el.innerHTML = roomPointsLogs
           .map((item) => {
-            const dPts = Number(item.delta) || 0;
-            const dMins = Number(item.minutesDelta) || 0;
-            const weekHrs = item.totalWeekHours != null ? Number(item.totalWeekHours).toFixed(1) : null;
-            const isPositive = dPts >= 0 && dMins >= 0;
-            const ptsLabel = `${dPts >= 0 ? "+" : ""}${dPts} نقطة`;
-            const minsLabel = dMins !== 0 ? ` • ${dMins > 0 ? "+" : ""}${dMins} دقيقة` : "";
-            const weekHrsLabel = weekHrs !== null ? ` • إجمالي الأسبوع: ${weekHrs} س` : "";
-
+            const d = Number(item.delta) || 0;
+            const minsD = Number(item.minutesDelta) || 0;
+            const isPositive = d >= 0;
+            const sign = d > 0 ? "+" : "";
+            const hrsDText = minsD !== 0
+              ? `${minsD > 0 ? "+" : ""}${(minsD / 60).toFixed(2)} س (${minsD > 0 ? "+" : ""}${minsD} د)`
+              : "0.00 س";
+            const totalHrsText = typeof item.totalWeekHours === "number"
+              ? ` • إجمالي الأسبوع: ${item.totalWeekHours} س`
+              : "";
             return `
               <div class="points-log-row">
                 <div>
-                  <div><strong>${escapeHtml(item.userName || "متنافس")}</strong> — <span>${escapeHtml(item.reason || "نشاط")}</span></div>
-                  <div class="log-meta">${escapeHtml(item.timeStr || "")} • الرصيد بعد الحركة: ${Number(item.totalAfter) || 0} نقطة${weekHrsLabel}</div>
+                  <div style="font-weight:800;">
+                    <span style="color:var(--accent);">${escapeHtml(item.userName || "متنافس")}</span>
+                    <span class="pill ${isPositive ? "ok" : "danger"}" style="margin-right:6px;">${sign}${d} نقطة</span>
+                    <span class="pill" style="margin-right:4px;">${hrsDText}</span>
+                  </div>
+                  <div class="log-meta" style="margin-top:2px;">السبب: ${escapeHtml(item.reason || "نشاط مذاكرة")} • الرصيد: ${Number(item.totalAfter) || 0} نقطة${totalHrsText}</div>
                 </div>
-                <span class="pill ${isPositive ? "ok" : "danger"}">${ptsLabel}${minsLabel}</span>
+                <span class="log-meta">${escapeHtml(item.timeStr || "")}</span>
+              </div>
+            `;
+          })
+          .join("");
+        renderRoomDeductionsLog();
+      }
+
+      function renderLeaderboardAndHonor() {
+        const listEl = document.getElementById("leaderboardList");
+        const onlinePill = document.getElementById("onlineCountPill");
+        const membersArr = Object.values(remoteMembers || {}).filter((m) => m && m.uid);
+        const myRec = buildMemberRecord(!isPageClosing);
+        const idxSelf = membersArr.findIndex((m) => m.uid === myUid);
+        if (idxSelf >= 0) membersArr[idxSelf] = myRec;
+        else membersArr.push(myRec);
+
+        const onlineMembers = membersArr.filter((m) => isMemberCurrentlyOnline(m));
+        if (onlinePill) {
+          const countOnline = Math.max(isPageClosing ? 0 : 1, onlineMembers.length);
+          onlinePill.className = countOnline > 0 ? "pill ok" : "pill";
+          onlinePill.textContent = `${countOnline} متصل الآن`;
+        }
+
+        membersArr.sort((a, b) => (Number(b.points) || 0) - (Number(a.points) || 0) || (Number(b.weeklyMinutes) || 0) - (Number(a.weeklyMinutes) || 0));
+
+        const topToday = [...membersArr].sort((a, b) => (Number(b.todayMinutes) || 0) - (Number(a.todayMinutes) || 0))[0];
+        const topWeek = membersArr[0];
+        const topStreak = [...membersArr].sort((a, b) => (Number(b.streakDays) || 0) - (Number(a.streakDays) || 0))[0];
+
+        document.getElementById("honorTodayVal").textContent = topToday && (Number(topToday.todayMinutes) || 0) > 0 ? `${topToday.name} (${topToday.todayMinutes} د)` : "—";
+        document.getElementById("honorWeekVal").textContent = topWeek && (Number(topWeek.points) || 0) > 0 ? `${topWeek.name} (${topWeek.points} ن)` : "—";
+        document.getElementById("honorStreakVal").textContent = topStreak && (Number(topStreak.streakDays) || 0) > 0 ? `${topStreak.name} (${topStreak.streakDays}ي)` : "—";
+
+        listEl.innerHTML = membersArr
+          .map((m, idx) => {
+            const rankCls = idx === 0 ? "rank-1" : idx === 1 ? "rank-2" : idx === 2 ? "rank-3" : "";
+            const isMe = m.uid === myUid;
+            const onlineNow = isMemberCurrentlyOnline(m);
+            const hrs = ((Number(m.weeklyMinutes) || 0) / 60).toFixed(1);
+            return `
+              <div class="leader-row ${isMe ? "me" : ""}">
+                <div class="rank-badge ${rankCls}">#${idx + 1}</div>
+                <div>
+                  <div class="leader-name-wrap">
+            <span class="avatar-dot" style="width:24px;height:24px;font-size:0.75rem;background:${escapeHtml(m.color || "#38bdf8")};">${escapeHtml((m.name || "م")[0])}</span>
+            <strong>${escapeHtml(m.name || "متنافس")}</strong>
+            ${isMe ? '<span class="pill">أنت</span>' : ""}
+            ${m.soloMode ? '<span class="pill ok">🧘‍♂️ لوحدي</span>' : ""}
+            <span class="pill ${onlineNow ? "ok" : ""}">${onlineNow ? "🟢 متصل" : `⚫ غير متصل • ${escapeHtml(formatLastSeenAgo(m.updatedAt))}`}</span>
+          </div>
+          <div class="leader-metrics">
+                    <span>${escapeHtml(m.levelTitle || "مستوى 1")}</span>
+                    <span>• ⏱️ ${hrs} س</span>
+                    <span>• 🔥 ${Number(m.streakDays) || 0}ي</span>
+                    ${m.currentTopic ? `<span>• 📖 ${escapeHtml(m.currentTopic)}</span>` : ""}
+                  </div>
+                </div>
+                <div class="leader-pts">${Math.round((Number(m.points) || 0) * 100) / 100} ن</div>
               </div>
             `;
           })
           .join("");
 
-        renderRoomDeductionsLog();
+        const mMins = Number(state.morningMinutes) || 0;
+        const nMins = Number(state.nightMinutes) || 0;
+        const mTitle = mMins >= 180 ? "سيد الصباح" : mMins >= 60 ? "نشيط الصباح" : "مستكشف الصباح";
+        const nTitle = nMins >= 180 ? "أسطورة الليل" : nMins >= 60 ? "ساهر التركيز" : "حارس الليل";
+        document.getElementById("morningStatsText").textContent = `${mMins} دقيقة • لقبك: ${mTitle}`;
+        document.getElementById("nightStatsText").textContent = `${nMins} دقيقة • لقبك: ${nTitle}`;
+
+        populateAdminMemberSelect();
+        applyChallengeHostLockUI();
       }
 
-      document.querySelectorAll(".quick-react-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const cheerType = btn.dataset.cheer || "hype";
-          playCheerSound(cheerType);
-          pushRoomEvent(btn.dataset.msg, "reaction");
-        });
+      /* =====================================================================
+         14. المهام والمراجعة المتباعدة والمواد والمحاضرات
+         ===================================================================== */
+      document.getElementById("taskForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const inp = document.getElementById("taskTitleInput");
+        const title = inp.value.trim();
+        if (!title) return;
+        capturePreEditSnapshot("قبل إضافة مهمة");
+        if (!Array.isArray(state.tasks)) state.tasks = [];
+        state.tasks.unshift({ id: "t_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5), title, done: false });
+        inp.value = "";
+        saveAndSync();
       });
 
-      function renderLeaderboardAndHonor() {
-        const listEl = document.getElementById("leaderboardList");
-        const myRec = buildMemberRecord(!isPageClosing);
-        const mergedMap = { ...(remoteMembers || {}) };
-        mergedMap[myUid] = myRec;
+      function renderTasksAndReviews() {
+        state.tasks = normalizeTaskList(state.tasks);
+        const listEl = document.getElementById("taskList");
+        if (!state.tasks.length) {
+          listEl.innerHTML = `<div class="log-meta">لا توجد مهام حالياً. أضف مهمة جديدة للبدء.</div>`;
+        } else {
+          listEl.innerHTML = state.tasks
+            .map((t) => `
+              <div class="item-row">
+                <label class="item-check">
+                  <input type="checkbox" data-task-toggle="${escapeHtml(t.id)}" ${t.done ? "checked" : ""} />
+                  <span class="${t.done ? "done-text" : ""}">${escapeHtml(t.title)}</span>
+                </label>
+                <button type="button" class="btn btn-sm btn-danger" data-task-del="${escapeHtml(t.id)}">حذف</button>
+              </div>
+            `)
+            .join("");
 
-        const members = Object.values(mergedMap).filter((m) => m && m.uid);
-        members.sort((a, b) => (Number(b.points) || 0) - (Number(a.points) || 0) || (Number(b.weeklyMinutes) || 0) - (Number(a.weeklyMinutes) || 0));
+          listEl.querySelectorAll("[data-task-toggle]").forEach((chk) => {
+            chk.addEventListener("change", () => {
+              capturePreEditSnapshot("قبل تعديل حالة مهمة");
+              const task = state.tasks.find((x) => x.id === chk.dataset.taskToggle);
+              if (!task) return;
+              const wasDone = Boolean(task.done);
+              task.done = chk.checked;
+              if (!wasDone && task.done) {
+                updateStreakOnActivity();
+                addPointsSafely(15);
+                addXpSafely(15);
+                const reason = `إتمام مهمة: ${task.title}`;
+                const groupId = logAchievement(reason, "task", 15, 0, "Live", 15);
+                recordEarnedPoints(15, reason, "task", { groupId, xp: 15 });
+                recordLectureOrAchievement(`${reason} (+15 نقطة)`, "achievement", "مهمة مكتملة", { groupId, points: 15, xp: 15 });
+                publishPointsChange(15, reason, state.points, 0);
+                scheduleSpacedReview(task.title, "مهمة منجزة");
+                playCheerSound("focus");
+                showToast(`أحسنت! (+15 نقطة) — ${task.title}`);
+              } else if (wasDone && !task.done) {
+                addPointsSafely(-15);
+                addXpSafely(-15);
+                const reason = `إلغاء إتمام مهمة: ${task.title}`;
+                publishPointsChange(-15, reason, state.points, 0);
+                showToast(`تم إلغاء إتمام المهمة وخصم 15 نقطة`);
+              }
+              saveAndSync();
+            });
+          });
 
-        const onlineMembers = members.filter(isMemberCurrentlyOnline);
-        const onlinePill = document.getElementById("onlineCountPill");
-        if (onlinePill) {
-          onlinePill.textContent = `${onlineMembers.length} متصل الآن`;
-          onlinePill.className = onlineMembers.length > 0 ? "pill ok" : "pill";
+          listEl.querySelectorAll("[data-task-del]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const delId = btn.dataset.taskDel;
+              const targetTask = state.tasks.find((x) => x.id === delId);
+              if (!targetTask) return;
+              capturePreEditSnapshot("قبل حذف مهمة: " + targetTask.title);
+              state.tasks = state.tasks.filter((x) => x.id !== delId);
+              saveAndSync(true);
+              showToast(`تم حذف المهمة "${targetTask.title}" نهائياً`);
+            });
+          });
         }
 
-        if (!members.length) {
-          listEl.innerHTML = `<div class="log-meta">لا يوجد أعضاء في الغرفة بعد.</div>`;
+        const revEl = document.getElementById("spacedReviewList");
+        const activeRevs = (state.spacedReviews || []).filter((r) => !r.dismissed);
+        if (!activeRevs.length) {
+          revEl.innerHTML = `<div class="log-meta">ستظهر هنا تذكيرات المراجعة (بعد 1 و 3 و 7 أيام) تلقائياً عند إتمام جلسة أو مهمة أو محاضرة.</div>`;
         } else {
-          listEl.innerHTML = members
-            .map((m, idx) => {
-              const rank = idx + 1;
-              const rankCls = rank === 1 ? "rank-1" : rank === 2 ? "rank-2" : rank === 3 ? "rank-3" : "";
-              const isMe = m.uid === myUid;
-              const onlineNow = isMemberCurrentlyOnline(m);
-              const soloTag = m.soloMode ? `<span class="pill ok">🧘‍♂️ لوحدي</span>` : "";
-              const formatLastSeenOffline = (ts) => {
-                const lastTs = Number(ts) || 0;
-                if (!lastTs) return "غير متصل";
-                const diffMs = Math.max(0, Date.now() - lastTs);
-                const mins = Math.floor(diffMs / 60000);
-                if (mins < 1) return "غير متصل (منذ لحظات)";
-                if (mins < 60) return `غير متصل (منذ ${mins} د)`;
-                const hrs = Math.floor(mins / 60);
-                if (hrs < 24) return `غير متصل (منذ ${hrs} س)`;
-                const days = Math.floor(hrs / 24);
-                return `غير متصل (منذ ${days} ${days === 1 ? "يوم" : days === 2 ? "يومين" : days <= 10 ? "أيام" : "يوماً"})`;
-              };
-              const statusBadge = onlineNow
-                ? `<span class="pill ok">🟢 متصل الآن</span>`
-                : `<span class="pill" style="background:rgba(148,163,184,0.12);color:var(--text-muted);border-color:rgba(148,163,184,0.25);">⚫ ${formatLastSeenOffline(m.updatedAt)}</span>`;
-              const wHrs = ((Number(m.weeklyMinutes) || 0) / 60).toFixed(1);
-              const tMins = Number(m.todayMinutes) || 0;
-
+          const now = Date.now();
+          revEl.innerHTML = activeRevs
+            .slice(0, 8)
+            .map((r) => {
+              const stage = now >= r.due7d ? "مراجعة 7 أيام" : now >= r.due3d ? "مراجعة 3 أيام" : "مراجعة بعد يوم";
               return `
-                <div class="leader-row ${isMe ? "me" : ""}" style="${!onlineNow ? "opacity:0.78;" : ""}">
-                  <div class="rank-badge ${rankCls}">${rank}</div>
+                <div class="item-row">
                   <div>
-                    <div class="leader-name-wrap">
-                      <span style="width:10px;height:10px;border-radius:50%;background:${escapeHtml(m.color || "#38bdf8")};display:inline-block;"></span>
-                      <strong>${escapeHtml(m.name || "متنافس")}</strong>
-                      ${isMe ? `<span class="pill">أنت</span>` : ""}
-                      ${soloTag}
-                      ${statusBadge}
-                    </div>
-                    <div class="leader-metrics">
-                      <span>${escapeHtml(m.levelTitle || "مستوى 1")}</span>
-                      <span>• اليوم: ${tMins} د</span>
-                      <span>• الأسبوع: ${wHrs} س</span>
-                      <span>• 🔥 ${Number(m.streakDays) || 0}ي</span>
-                      ${m.currentTopic ? `<span>• 📖 ${escapeHtml(m.currentTopic)}</span>` : ""}
-                    </div>
+                    <div style="font-weight:700;">${escapeHtml(r.title)} <span class="pill warn">${stage}</span></div>
+                    <div class="log-meta">المصدر: ${escapeHtml(r.source)}</div>
                   </div>
-                  <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;">
-                    <div class="leader-pts">${Math.round((Number(m.points) || 0) * 100) / 100} نقطة</div>
-                    ${!isMe ? `<button type="button" class="btn btn-sm btn-good nudge-btn" data-nudge-name="${escapeHtml(m.name || "بطل")}">👏 شجّع</button>` : ""}
+                  <div style="display:flex;gap:5px;">
+                    <button type="button" class="btn btn-sm btn-good" data-rev-done="${escapeHtml(r.id)}">تمت المراجعة (+10ن)</button>
+                    <button type="button" class="btn btn-sm" data-rev-hide="${escapeHtml(r.id)}">إخفاء</button>
                   </div>
                 </div>
               `;
             })
             .join("");
 
-          listEl.querySelectorAll(".nudge-btn").forEach((btn) => {
-            btn.addEventListener("click", () => {
-              const targetName = btn.dataset.nudgeName || "بطل";
-              playCheerSound("nudge");
-              pushRoomEvent(`👏 ${state.profile.name} يشجّع ${targetName}: استمر يا بطل!`, "nudge");
-              showToast(`تم إرسال تشجيع إلى ${targetName}`);
+          revEl.querySelectorAll("[data-rev-done]").forEach((b) => {
+            b.addEventListener("click", () => {
+              capturePreEditSnapshot("قبل إتمام مراجعة متباعدة");
+              const item = state.spacedReviews.find((x) => x.id === b.dataset.revDone);
+              if (!item) return;
+              const dayMs = 24 * 60 * 60 * 1000;
+              item.due1d = Date.now() + dayMs;
+              item.due3d = Date.now() + 3 * dayMs;
+              item.due7d = Date.now() + 7 * dayMs;
+              updateStreakOnActivity();
+              addPointsSafely(10);
+              addXpSafely(10);
+              const reason = `مراجعة متباعدة: ${item.title}`;
+              const groupId = logAchievement(reason, "review", 10, 0, "Live", 10);
+              recordEarnedPoints(10, reason, "review", { groupId, xp: 10 });
+              recordLectureOrAchievement(`${reason} (+10 نقاط)`, "achievement", "مراجعة متباعدة", { groupId, points: 10, xp: 10 });
+              publishPointsChange(10, reason, state.points, 0);
+              playCheerSound("focus");
+              saveAndSync();
+              showToast("تم تسجيل المراجعة المتباعدة (+10 نقاط)!");
+            });
+          });
+
+          revEl.querySelectorAll("[data-rev-hide]").forEach((b) => {
+            b.addEventListener("click", () => {
+              capturePreEditSnapshot("قبل إخفاء تذكير مراجعة");
+              const item = state.spacedReviews.find((x) => x.id === b.dataset.revHide);
+              if (item) {
+                item.dismissed = true;
+                saveAndSync();
+              }
             });
           });
         }
-
-        const bestToday = [...members].sort((a, b) => (Number(b.todayMinutes) || 0) - (Number(a.todayMinutes) || 0))[0];
-        const bestWeek = [...members].sort((a, b) => (Number(b.weeklyMinutes) || 0) - (Number(a.weeklyMinutes) || 0))[0];
-        const bestStreak = [...members].sort((a, b) => (Number(b.streakDays) || 0) - (Number(a.streakDays) || 0))[0];
-
-        document.getElementById("honorTodayVal").textContent = bestToday && (Number(bestToday.todayMinutes) || 0) > 0 ? `${bestToday.name} (${bestToday.todayMinutes} د)` : "—";
-        document.getElementById("honorWeekVal").textContent = bestWeek && (Number(bestWeek.weeklyMinutes) || 0) > 0 ? `${bestWeek.name} (${((Number(bestWeek.weeklyMinutes) || 0) / 60).toFixed(1)} س)` : "—";
-        document.getElementById("honorStreakVal").textContent = bestStreak && (Number(bestStreak.streakDays) || 0) > 0 ? `${bestStreak.name} (${bestStreak.streakDays} يوم)` : "—";
-
-        applyChallengeHostLockUI();
       }
 
-      document.getElementById("joinRoomBtn").addEventListener("click", () => {
-        const raw = document.getElementById("roomCodeInput").value.trim().replace(/[^a-zA-Z0-9_-]/g, "_");
-        if (!raw) { showToast("أدخل رمز غرفة صحيح"); return; }
-        initFirebaseRoom(raw);
-        showToast(`تم الانضمام إلى الغرفة: ${raw}`);
+      document.getElementById("subjectForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const inp = document.getElementById("subjectNameInput");
+        const name = inp.value.trim();
+        if (!name) return;
+        capturePreEditSnapshot("قبل إضافة مادة");
+        if (!Array.isArray(state.subjects)) state.subjects = [];
+        state.subjects.push({ id: "s_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5), name, lectures: [] });
+        inp.value = "";
+        saveAndSync();
       });
 
-      document.getElementById("reconnectFirebaseBtn").addEventListener("click", () => {
-        const pill = document.getElementById("syncStatusPill");
-        if (pill) {
-          pill.className = "pill warn";
-          pill.textContent = "جاري إعادة الربط...";
+      function renderSubjects() {
+        state.subjects = normalizeSubjectList(state.subjects);
+        const container = document.getElementById("subjectsContainer");
+        if (!state.subjects.length) {
+          container.innerHTML = `<div class="log-meta">لا توجد مواد بعد. أضف مادة جديدة للبدء.</div>`;
+          return;
         }
-        initFirebaseRoom(currentRoom);
-        showToast("جاري إعادة ربط الاتصال بـ Firebase...");
+
+        container.innerHTML = state.subjects
+          .map((sub) => {
+            const lecs = sub.lectures || [];
+            let totalUnits = 0;
+            let doneUnits = 0;
+            lecs.forEach((l) => {
+              const ch = Array.isArray(l.chunks) && l.chunks.length ? l.chunks : [Boolean(l.done)];
+              totalUnits += ch.length;
+              doneUnits += l.done ? ch.length : ch.filter(Boolean).length;
+            });
+            const pct = totalUnits ? Math.round((doneUnits / totalUnits) * 100) : 0;
+
+            const lecturesHtml = lecs
+              .map((l) => {
+                const chunks = Array.isArray(l.chunks) && l.chunks.length ? l.chunks : [Boolean(l.done)];
+                const isSinglePart = chunks.length === 1;
+                const chunkPillsHtml = chunks
+                  .map((cDone, idx) => `<button type="button" class="chunk-btn ${cDone ? "done" : ""}" data-chunk-toggle="${escapeHtml(sub.id)}::${escapeHtml(l.id)}::${idx}">${cDone ? "✓ " : ""}${isSinglePart ? "جزء واحد (مكتمل/غير مكتمل)" : `جزء ${idx + 1}`}</button>`)
+                  .join("");
+
+                return `
+                  <div style="background:rgba(15, 23, 42, 0.78);border:1px solid rgba(148, 163, 184, 0.1);border-radius:10px;padding:8px 10px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                      <label class="item-check">
+                        <input type="checkbox" data-lec-toggle="${escapeHtml(sub.id)}::${escapeHtml(l.id)}" ${l.done ? "checked" : ""} />
+                        <span class="${l.done ? "done-text" : ""}">${escapeHtml(l.title)}</span>
+                      </label>
+                      <button type="button" class="btn btn-sm btn-danger" data-lec-del="${escapeHtml(sub.id)}::${escapeHtml(l.id)}">حذف</button>
+                    </div>
+                    <div class="chunk-box">
+                      <div class="log-meta">${isSinglePart ? "محاضرة بجزء واحد (مرة واحدة):" : `تقسيم المحاضرة (${chunks.length} أجزاء) — كل جزء يضيف +10 نقاط:`}</div>
+                      <div class="chunk-pills">${chunkPillsHtml}</div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("");
+
+            return `
+              <div class="subject-card">
+                <div class="subject-head">
+                  <div>
+                    <strong>${escapeHtml(sub.name)}</strong>
+                    <span class="pill" style="margin-right:6px;">${pct}% مكتمل</span>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-danger" data-sub-del="${escapeHtml(sub.id)}">حذف المادة</button>
+                </div>
+                <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
+                <form class="form-row" data-add-lec-form="${escapeHtml(sub.id)}" style="margin-bottom:6px;">
+                  <input class="input" type="text" name="lecTitle" placeholder="عنوان المحاضرة..." required />
+                  <select class="input" name="lecParts" style="max-width:165px;" aria-label="عدد أجزاء المحاضرة">
+                    <option value="1" selected>جزء واحد (مرة واحدة)</option>
+                    <option value="2">2 أجزاء</option>
+                    <option value="3">3 أجزاء</option>
+                    <option value="4">4 أجزاء</option>
+                  </select>
+                  <button type="submit" class="btn btn-sm btn-good">+ محاضرة</button>
+                </form>
+                <div class="lecture-list">${lecturesHtml}</div>
+              </div>
+            `;
+          })
+          .join("");
+
+        container.querySelectorAll("[data-add-lec-form]").forEach((form) => {
+          form.addEventListener("submit", (e) => {
+            e.preventDefault();
+            const subId = form.dataset.addLecForm;
+            const titleInp = form.querySelector('input[name="lecTitle"]');
+            const partsSel = form.querySelector('select[name="lecParts"]');
+            const title = (titleInp?.value || "").trim();
+            const partsCount = Math.max(1, Math.min(4, parseInt(partsSel?.value || "1", 10) || 1));
+            if (!title) return;
+            const sub = state.subjects.find((s) => s.id === subId);
+            if (!sub) return;
+            capturePreEditSnapshot("قبل إضافة محاضرة: " + title);
+            sub.lectures.push({
+              id: "l_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+              title,
+              done: false,
+              chunks: Array.from({ length: partsCount }, () => false)
+            });
+            titleInp.value = "";
+            saveAndSync();
+            showToast(partsCount === 1 ? `تمت إضافة المحاضرة (${title}) كجزء واحد` : `تمت إضافة المحاضرة (${title}) مقسمة إلى ${partsCount} أجزاء`);
+          });
+        });
+
+        container.querySelectorAll("[data-lec-toggle]").forEach((chk) => {
+          chk.addEventListener("change", () => {
+            const [subId, lecId] = chk.dataset.lecToggle.split("::");
+            const sub = state.subjects.find((s) => s.id === subId);
+            const lec = sub?.lectures.find((l) => l.id === lecId);
+            if (!lec) return;
+            capturePreEditSnapshot("قبل تعديل حالة محاضرة");
+            const wasDone = Boolean(lec.done);
+            lec.done = chk.checked;
+            if (Array.isArray(lec.chunks)) {
+              lec.chunks = lec.chunks.map(() => chk.checked);
+            }
+            if (!wasDone && lec.done) {
+              updateStreakOnActivity();
+              addPointsSafely(20);
+              addXpSafely(20);
+              const reason = `إتمام محاضرة: ${lec.title} (${sub.name})`;
+              const groupId = logAchievement(reason, "lecture", 20, 0, "Live", 20);
+              recordEarnedPoints(20, reason, "lecture", { groupId, xp: 20 });
+              recordLectureOrAchievement(`${lec.title} — ${sub.name} (+20 نقطة)`, "lecture", "محاضرة مكتملة", { groupId, points: 20, xp: 20 });
+              publishPointsChange(20, reason, state.points, 0);
+              scheduleSpacedReview(`${sub.name}: ${lec.title}`, "محاضرة منجزة");
+              playCheerSound("focus");
+              showToast(`تم إتمام المحاضرة (+20 نقطة)!`);
+            } else if (wasDone && !lec.done) {
+              addPointsSafely(-20);
+              addXpSafely(-20);
+              const reason = `إلغاء إتمام محاضرة: ${lec.title} (${sub.name})`;
+              publishPointsChange(-20, reason, state.points, 0);
+              showToast(`تم إلغاء إتمام المحاضرة وخصم 20 نقطة`);
+            }
+            saveAndSync();
+          });
+        });
+
+        container.querySelectorAll("[data-chunk-toggle]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const [subId, lecId, idxStr] = btn.dataset.chunkToggle.split("::");
+            const idx = parseInt(idxStr, 10);
+            const sub = state.subjects.find((s) => s.id === subId);
+            const lec = sub?.lectures.find((l) => l.id === lecId);
+            if (!lec || !Array.isArray(lec.chunks) || lec.chunks[idx] === undefined) return;
+            capturePreEditSnapshot("قبل تعديل جزء محاضرة");
+            const wasChunkDone = Boolean(lec.chunks[idx]);
+            lec.chunks[idx] = !wasChunkDone;
+            const allDone = lec.chunks.every(Boolean);
+            lec.done = allDone;
+            if (!wasChunkDone && lec.chunks[idx]) {
+              updateStreakOnActivity();
+              addPointsSafely(10);
+              addXpSafely(10);
+              const partLabel = lec.chunks.length === 1 ? "الجزء الواحد" : `الجزء ${idx + 1}`;
+              const reason = `إتمام ${partLabel} من ${lec.title}`;
+              const groupId = logAchievement(reason, "lecture", 10, 0, "Live", 10);
+              recordEarnedPoints(10, reason, "lecture", { groupId, xp: 10 });
+              recordLectureOrAchievement(`${reason} (${sub.name}) (+10 نقاط)`, "lecture", partLabel, { groupId, points: 10, xp: 10 });
+              publishPointsChange(10, reason, state.points, 0);
+              scheduleSpacedReview(`${sub.name}: ${lec.title} (${partLabel})`, "جزء محاضرة");
+              playCheerSound("focus");
+              showToast(`تم إتمام ${partLabel} (+10 نقاط)!`);
+            } else if (wasChunkDone && !lec.chunks[idx]) {
+              addPointsSafely(-10);
+              addXpSafely(-10);
+              const partLabel = lec.chunks.length === 1 ? "الجزء الواحد" : `الجزء ${idx + 1}`;
+              const reason = `إلغاء إتمام ${partLabel} من ${lec.title}`;
+              publishPointsChange(-10, reason, state.points, 0);
+              showToast(`تم إلغاء إتمام ${partLabel} وخصم 10 نقاط`);
+            }
+            saveAndSync();
+          });
+        });
+
+        container.querySelectorAll("[data-lec-del]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const [subId, lecId] = btn.dataset.lecDel.split("::");
+            const sub = state.subjects.find((s) => s.id === subId);
+            if (!sub) return;
+            const targetLec = sub.lectures.find((l) => l.id === lecId);
+            if (!targetLec) return;
+            capturePreEditSnapshot("قبل حذف محاضرة: " + targetLec.title);
+            sub.lectures = sub.lectures.filter((l) => l.id !== lecId);
+            saveAndSync(true);
+            showToast(`تم حذف المحاضرة "${targetLec.title}" نهائياً`);
+          });
+        });
+
+        container.querySelectorAll("[data-sub-del]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const targetSub = state.subjects.find((s) => s.id === btn.dataset.subDel);
+            if (!targetSub) return;
+            capturePreEditSnapshot("قبل حذف مادة: " + targetSub.name);
+            state.subjects = state.subjects.filter((s) => s.id !== btn.dataset.subDel);
+            saveAndSync(true);
+            showToast(`تم حذف المادة "${targetSub.name}" نهائياً`);
+          });
+        });
+      }
+
+      /* =====================================================================
+         15. الأجواء وحظ اليوم وتراكم الإنجاز وحائط لحظات الفوز
+         ===================================================================== */
+      const AMBIENCE_PREF_KEY = "mozakra_ambience_mode_v1_" + myUid;
+      let ambienceMode = localStorage.getItem(AMBIENCE_PREF_KEY) || "auto";
+
+      function resolveTimeAmbience() {
+        const hr = new Date().getHours();
+        if (hr >= 5 && hr < 12) return { cls: "ambience-morning", label: "☀️ أجواء الصباح المشرق (05:00 - 11:59)" };
+        if (hr >= 12 && hr < 17) return { cls: "ambience-afternoon", label: "🌤️ أجواء بعد الظهر الهادئة (12:00 - 16:59)" };
+        if (hr >= 17 && hr < 21) return { cls: "ambience-evening", label: "🌇 أجواء المساء الدافئ (17:00 - 20:59)" };
+        return { cls: "ambience-night", label: "🌌 أجواء الليل العميق للتركيز (21:00 - 04:59)" };
+      }
+
+      function applyAmbienceTheme() {
+        document.body.classList.remove("ambience-morning", "ambience-afternoon", "ambience-evening", "ambience-night");
+        const badge = document.getElementById("ambienceModeBadge");
+        const labelEl = document.getElementById("ambienceLabel");
+        document.querySelectorAll(".ambience-preset-btn").forEach((b) => {
+          b.classList.toggle("active", b.dataset.amb === ambienceMode);
+        });
+
+        if (ambienceMode === "auto") {
+          const info = resolveTimeAmbience();
+          document.body.classList.add(info.cls);
+          if (labelEl) labelEl.textContent = info.label;
+          if (badge) {
+            badge.className = "pill";
+            badge.textContent = "تلقائي حسب الوقت";
+          }
+        } else {
+          const map = {
+            morning: { cls: "ambience-morning", text: "☀️ وضع الصباح المشرق" },
+            afternoon: { cls: "ambience-afternoon", text: "🌤️ وضع بعد الظهر" },
+            evening: { cls: "ambience-evening", text: "🌇 وضع المساء الهادئ" },
+            night: { cls: "ambience-night", text: "🌌 وضع الليل العميق" }
+          };
+          const chosen = map[ambienceMode] || map.night;
+          document.body.classList.add(chosen.cls);
+          if (labelEl) labelEl.textContent = `أجواء الغرفة: ${chosen.text}`;
+          if (badge) {
+            badge.className = "pill ok";
+            badge.textContent = "مخصص يدوياً";
+          }
+        }
+      }
+
+      document.querySelectorAll(".ambience-preset-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          ambienceMode = btn.dataset.amb || "auto";
+          localStorage.setItem(AMBIENCE_PREF_KEY, ambienceMode);
+          applyAmbienceTheme();
+          showToast("تم تحديث أجواء الغرفة");
+        });
       });
+
+      applyAmbienceTheme();
+      setInterval(() => {
+        if (ambienceMode === "auto") applyAmbienceTheme();
+      }, 60 * 1000);
 
       const DAILY_BOOST_KEY = "mozakra_daily_boost_v1_" + myUid;
       const BOOST_POOL = [
-        { id: "b_100", title: "بطاقة القوة الذهبية", rewardText: "+100 نقطة فورية", points: 100, xp: 100, mins: 0 },
-        { id: "b_150", title: "بطاقة العاصفة الدراسية", rewardText: "+150 نقطة + 30 دقيقة", points: 150, xp: 120, mins: 30 },
-        { id: "b_80", title: "بطاقة التركيز الصافي", rewardText: "+80 نقطة + 20 دقيقة", points: 80, xp: 80, mins: 20 },
-        { id: "b_200", title: "بطاقة التاج الملكي", rewardText: "+200 نقطة فورية", points: 200, xp: 180, mins: 0 }
+        { id: "b1", title: "بطاقة التركيز الذهبي", desc: "جائزة فورية +50 نقطة و +50 XP لدفعة تركيز قوية اليوم!", bonusPoints: 50, bonusXp: 50 },
+        { id: "b2", title: "بطاقة القفزة السريعة", desc: "جائزة فورية +75 نقطة و +60 XP لمضاعفة رصيدك اليوم!", bonusPoints: 75, bonusXp: 60 },
+        { id: "b3", title: "بطاقة العزيمة الكبرى", desc: "جائزة فورية +100 نقطة و +80 XP لأبطال الالتزام!", bonusPoints: 100, bonusXp: 80 },
+        { id: "b4", title: "بطاقة شرارة الإنجاز", desc: "جائزة فورية +60 نقطة و +50 XP لإنهاء مهامك ومحاضراتك!", bonusPoints: 60, bonusXp: 50 }
       ];
 
-      function getDailyBoostState() {
-        const today = todayISO();
+      function getTodayBoostRecord() {
         try {
-          const parsed = JSON.parse(localStorage.getItem(DAILY_BOOST_KEY) || "null");
-          if (parsed && parsed.day === today) return parsed;
+          const raw = localStorage.getItem(DAILY_BOOST_KEY);
+          const parsed = raw ? JSON.parse(raw) : null;
+          if (parsed && parsed.day === todayISO()) return parsed;
         } catch (_) {}
-        return { day: today, drawnCard: null, claimed: false };
+        return { day: todayISO(), drawnCard: null, claimed: false };
       }
 
-      function saveDailyBoostState(bState) {
+      function saveTodayBoostRecord(rec) {
         try {
-          localStorage.setItem(DAILY_BOOST_KEY, JSON.stringify(bState));
+          localStorage.setItem(DAILY_BOOST_KEY, JSON.stringify(rec));
         } catch (_) {}
       }
 
       function renderDailyBoostCard() {
-        const bState = getDailyBoostState();
+        const rec = getTodayBoostRecord();
         const statusPill = document.getElementById("dailyBoostStatusPill");
         const descEl = document.getElementById("dailyBoostDesc");
-        const rewardBadge = document.getElementById("dailyBoostRewardBadge");
+        const badgeEl = document.getElementById("dailyBoostRewardBadge");
         const drawBtn = document.getElementById("drawDailyBoostBtn");
         const claimBtn = document.getElementById("claimDailyBoostBtn");
-        if (!statusPill || !drawBtn || !claimBtn) return;
+        if (!statusPill || !descEl || !drawBtn || !claimBtn) return;
 
-        if (bState.claimed && bState.drawnCard) {
-          statusPill.className = "pill ok";
-          statusPill.textContent = "تم التحصيل اليوم ✓";
-          descEl.textContent = `حصلت اليوم على: ${bState.drawnCard.title}`;
-          rewardBadge.style.display = "inline-block";
-          rewardBadge.textContent = `🎁 ${bState.drawnCard.rewardText}`;
-          drawBtn.style.display = "none";
-          claimBtn.style.display = "none";
-        } else if (bState.drawnCard) {
-          statusPill.className = "pill warn";
-          statusPill.textContent = "جاهزة للتحصيل";
-          descEl.textContent = `سحبت: ${bState.drawnCard.title} — اضغط تحصيل لإضافة الجائزة فوراً!`;
-          rewardBadge.style.display = "inline-block";
-          rewardBadge.textContent = `✨ ${bState.drawnCard.rewardText}`;
-          drawBtn.style.display = "none";
-          claimBtn.style.display = "inline-flex";
-        } else {
+        if (!rec.drawnCard) {
           statusPill.className = "pill gold";
           statusPill.textContent = "متاحة اليوم";
-          descEl.textContent = "اسحب بطاقتك اليومية مرة واحدة للحصول على ميزة وجائزة نقاط كبيرة لليوم!";
-          rewardBadge.style.display = "none";
+          descEl.textContent = "اسحب بطاقتك اليومية مرة واحدة للحصول على جائزة نقاط كبيرة و XP لليوم!";
+          if (badgeEl) badgeEl.style.display = "none";
           drawBtn.style.display = "inline-flex";
+          drawBtn.disabled = false;
+          claimBtn.style.display = "none";
+          return;
+        }
+
+        if (badgeEl) {
+          badgeEl.style.display = "inline-block";
+          badgeEl.textContent = `✨ ${rec.drawnCard.title}: +${rec.drawnCard.bonusPoints} نقطة • +${rec.drawnCard.bonusXp} XP`;
+        }
+        descEl.textContent = rec.drawnCard.desc;
+        drawBtn.style.display = "none";
+
+        if (!rec.claimed) {
+          statusPill.className = "pill ok";
+          statusPill.textContent = "جاهزة للتحصيل";
+          claimBtn.style.display = "inline-flex";
+          claimBtn.disabled = false;
+        } else {
+          statusPill.className = "pill";
+          statusPill.textContent = "تم التحصيل اليوم ✓";
           claimBtn.style.display = "none";
         }
       }
 
       document.getElementById("drawDailyBoostBtn")?.addEventListener("click", () => {
-        const bState = getDailyBoostState();
-        if (bState.drawnCard) return;
+        const rec = getTodayBoostRecord();
+        if (rec.drawnCard) {
+          renderDailyBoostCard();
+          return;
+        }
         const picked = BOOST_POOL[Math.floor(Math.random() * BOOST_POOL.length)];
-        bState.drawnCard = picked;
-        saveDailyBoostState(bState);
+        rec.drawnCard = picked;
+        rec.claimed = false;
+        saveTodayBoostRecord(rec);
         playCheerSound("hype");
         renderDailyBoostCard();
-        showToast(`🎲 ظهرت لك بطاقة: ${picked.title}!`);
+        showToast(`🎴 سحبت (${picked.title}) — اضغط تحصيل جائزة البطاقة لإضافتها!`);
       });
 
       document.getElementById("claimDailyBoostBtn")?.addEventListener("click", () => {
-        const bState = getDailyBoostState();
-        if (!bState.drawnCard || bState.claimed) return;
-        const card = bState.drawnCard;
-        bState.claimed = true;
-        saveDailyBoostState(bState);
+        const rec = getTodayBoostRecord();
+        if (!rec.drawnCard || rec.claimed) return;
+        const pts = Number(rec.drawnCard.bonusPoints) || 50;
+        const xpAdd = Number(rec.drawnCard.bonusXp) || 50;
+        rec.claimed = true;
+        saveTodayBoostRecord(rec);
 
         updateStreakOnActivity();
-        if (card.mins > 0) {
-          const tKey = todayISO();
-          state.studyMinutesByDay[tKey] = (Number(state.studyMinutesByDay[tKey]) || 0) + card.mins;
-        }
-        addPointsSafely(card.points);
-        addXpSafely(card.xp);
-
-        const reason = `بطاقة حظ اليوم (${card.title}): ${card.rewardText}`;
-        const groupId = logAchievement(reason, "daily_boost", card.points, card.mins, "Live", card.xp);
-        recordEarnedPoints(card.points, reason, "boost", { groupId, minutes: card.mins, xp: card.xp });
-        recordLectureOrAchievement(`${reason} (+${card.points} نقطة)`, "achievement", "حظ اليوم", {
-          groupId,
-          points: card.points,
-          minutes: card.mins,
-          xp: card.xp
-        });
-        publishPointsChange(card.points, reason, state.points, card.mins);
+        addPointsSafely(pts);
+        addXpSafely(xpAdd);
+        const reason = `جائزة بطاقة حظ اليوم (${rec.drawnCard.title})`;
+        const groupId = logAchievement(reason, "boost", pts, 0, "Live", xpAdd);
+        recordEarnedPoints(pts, reason, "boost", { groupId, xp: xpAdd });
+        recordLectureOrAchievement(`${reason} (+${pts} نقطة)`, "achievement", "بطاقة اليوم", { groupId, points: pts, xp: xpAdd });
+        publishPointsChange(pts, reason, state.points, 0);
         playCheerSound("hype");
         saveAndSync();
-        renderDailyBoostCard();
-        showToast(`🎁 تم تحصيل ${card.rewardText} بنجاح!`);
+        showToast(`🎁 تم تحصيل +${pts} نقطة و +${xpAdd} XP من بطاقة حظ اليوم!`);
       });
 
       function renderGrowingScene() {
         const todayMins = getTodayMinutes(state);
         const todayAchs = (state.achievements || []).filter((a) => a.dateISO === todayISO()).length;
-        const progressScore = todayMins + todayAchs * 15;
-        const pct = Math.min(100, Math.round((progressScore / 180) * 100));
-        const litSegments = Math.min(5, Math.max(0, Math.ceil((pct / 100) * 5)));
+        const glowScore = Math.min(100, Math.round((todayMins / 180) * 70) + Math.min(30, todayAchs * 10));
+        const litSegments = glowScore === 0 ? 0 : Math.max(1, Math.min(5, Math.ceil(glowScore / 20)));
+
+        const tower = document.getElementById("beaconTower");
+        if (tower) {
+          const segs = Array.from(tower.querySelectorAll(".beacon-seg"));
+          segs.forEach((seg, i) => {
+            seg.classList.toggle("lit", i < litSegments);
+          });
+        }
 
         const pctPill = document.getElementById("growingScenePctPill");
         const titleEl = document.getElementById("growingSceneTitle");
         const subEl = document.getElementById("growingSceneSub");
-        const towerEl = document.getElementById("beaconTower");
 
-        if (pctPill) pctPill.textContent = `${pct}% توهج`;
-        if (towerEl) {
-          const segs = towerEl.querySelectorAll(".beacon-seg");
-          segs.forEach((seg, idx) => {
-            seg.classList.toggle("lit", idx < litSegments);
-          });
-        }
-
+        if (pctPill) pctPill.textContent = `${glowScore}% توهج`;
         if (titleEl && subEl) {
-          if (pct >= 100) {
-            titleEl.textContent = "🌟 منارة مكتملة التوهج — إنجاز استثنائي اليوم!";
-            subEl.textContent = `أنجزت ${todayMins} دقيقة و ${todayAchs} إنجازات اليوم.`;
-          } else if (pct >= 50) {
-            titleEl.textContent = "⚡ شعلة تركيز متصاعدة — أنت في منتصف الطريق للقمة";
-            subEl.textContent = `توهج برجك الآن ${pct}% (${todayMins} دقيقة اليوم).`;
-          } else if (pct > 0) {
-            titleEl.textContent = "🌱 برعم نشط — استمر لتضيء طبقات البرج الخمس";
-            subEl.textContent = `توهج برجك الآن ${pct}% (${todayMins} دقيقة اليوم).`;
-          } else {
+          if (glowScore === 0) {
             titleEl.textContent = "بذرة البداية — ابدأ أول جلسة أو مهمة لتضيء البرج";
             subEl.textContent = "يتوهج المشهد تدريجياً مع كل جلسة أو مهمة أو جزء محاضرة تنجزه اليوم.";
+          } else if (glowScore < 40) {
+            titleEl.textContent = "شرارة التركيز الأولى — البرج بدأ يضيء بثبات";
+            subEl.textContent = `أنجزت اليوم ${todayMins} دقيقة و ${todayAchs} إنجاز — واصل لتصل للقمة.`;
+          } else if (glowScore < 80) {
+            titleEl.textContent = "توهج متصاعد — إيقاع مذاكرتك ممتاز اليوم";
+            subEl.textContent = `أنجزت اليوم ${todayMins} دقيقة و ${todayAchs} إنجاز — لم يتبقّ الكثير على التوهج الكامل.`;
+          } else {
+            titleEl.textContent = "منارة الإنجاز مكتملة التوهج — يوم استثنائي!";
+            subEl.textContent = `أنجزت اليوم ${todayMins} دقيقة و ${todayAchs} إنجاز — أحسنت الحفاظ على الزخم.`;
           }
         }
       }
+
+      document.getElementById("winWallForm")?.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const inp = document.getElementById("winWallInput");
+        const txt = (inp?.value || "").trim();
+        if (!txt) return;
+        capturePreEditSnapshot("قبل إضافة لحظة فوز");
+        if (!Array.isArray(state.winWall)) state.winWall = [];
+        state.winWall.unshift({
+          id: "ww_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+          text: txt,
+          timeStr: new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" })
+        });
+        if (state.winWall.length > 30) state.winWall.length = 30;
+        inp.value = "";
+        playCheerSound("focus");
+        saveAndSync();
+        showToast("🏅 تمت إضافة لحظة الفوز إلى الحائط!");
+      });
 
       function renderWinWall() {
         const listEl = document.getElementById("winWallList");
         if (!listEl) return;
         const wins = Array.isArray(state.winWall) ? state.winWall : [];
         if (!wins.length) {
-          listEl.innerHTML = `<div class="log-meta">أضف أول لحظة فوز أو إنجاز يرفع معنوياتك اليوم.</div>`;
+          listEl.innerHTML = `<div class="log-meta">لا توجد لحظات فوز مسجلة بعد — أضف أول إنجاز أسعدك اليوم!</div>`;
           return;
         }
         listEl.innerHTML = wins
-          .slice(0, 12)
           .map((w) => `
             <div class="win-card-item">
               <div>
-                <strong>🏅 ${escapeHtml(w.text)}</strong>
+                <strong>✨ ${escapeHtml(w.text)}</strong>
                 <span class="log-meta" style="margin-right:6px;">(${escapeHtml(w.timeStr || "")})</span>
               </div>
               <button type="button" class="btn btn-sm btn-danger" data-del-win="${escapeHtml(w.id)}" aria-label="حذف لحظة الفوز">✕</button>
@@ -6123,107 +6153,41 @@
 
         listEl.querySelectorAll("[data-del-win]").forEach((btn) => {
           btn.addEventListener("click", () => {
+            capturePreEditSnapshot("قبل حذف لحظة فوز");
             state.winWall = (state.winWall || []).filter((x) => x.id !== btn.dataset.delWin);
             saveAndSync();
           });
         });
       }
 
-      document.getElementById("winWallForm")?.addEventListener("submit", (e) => {
-        e.preventDefault();
-        const input = document.getElementById("winWallInput");
-        const txt = (input?.value || "").trim();
-        if (!txt) return;
-        state.winWall = state.winWall || [];
-        state.winWall.unshift({
-          id: "ww_" + Date.now(),
-          text: txt,
-          timeStr: new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" })
-        });
-        if (state.winWall.length > 30) state.winWall.length = 30;
-        input.value = "";
-        playCheerSound("hype");
-        saveAndSync();
-        showToast("🏅 تمت إضافة لحظة الفوز إلى حائط الإنجازات!");
-      });
-
-      const AMBIENCE_PREF_KEY = "mozakra_ambience_mode_v1_" + myUid;
-      let ambienceMode = localStorage.getItem(AMBIENCE_PREF_KEY) || "auto";
-
-      function detectAutoAmbienceByHour() {
-        const hr = new Date().getHours();
-        if (hr >= 5 && hr < 12) return { cls: "ambience-morning", label: "☀️ أجواء الصباح المشرق" };
-        if (hr >= 12 && hr < 17) return { cls: "ambience-afternoon", label: "🌤️ أجواء بعد الظهر الهادئة" };
-        if (hr >= 17 && hr < 21) return { cls: "ambience-evening", label: "🌇 أجواء المساء الدافئة" };
-        return { cls: "ambience-night", label: "🌌 أجواء الليل العميق للتركيز" };
-      }
-
-      function applyAmbienceTheme() {
-        document.body.classList.remove("ambience-morning", "ambience-afternoon", "ambience-evening", "ambience-night");
-        const badge = document.getElementById("ambienceModeBadge");
-        const labelEl = document.getElementById("ambienceLabel");
-
-        if (ambienceMode === "auto") {
-          const info = detectAutoAmbienceByHour();
-          document.body.classList.add(info.cls);
-          if (labelEl) labelEl.textContent = `🌗 أجواء الغرفة: ${info.label}`;
-          if (badge) badge.textContent = "تلقائي حسب الوقت";
-        } else {
-          const map = {
-            morning: { cls: "ambience-morning", text: "☀️ صباح مشرق" },
-            afternoon: { cls: "ambience-afternoon", text: "🌤️ بعد الظهر" },
-            evening: { cls: "ambience-evening", text: "🌇 مساء هادئ" },
-            night: { cls: "ambience-night", text: "🌌 ليل عميق" }
-          };
-          const chosen = map[ambienceMode] || map.night;
-          document.body.classList.add(chosen.cls);
-          if (labelEl) labelEl.textContent = `🎨 أجواء الغرفة: ${chosen.text}`;
-          if (badge) badge.textContent = "وضع مخصص";
-        }
-
-        document.querySelectorAll(".ambience-preset-btn").forEach((b) => {
-          b.classList.toggle("active", b.dataset.amb === ambienceMode);
-        });
-      }
-
-      document.querySelectorAll(".ambience-preset-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          ambienceMode = btn.dataset.amb || "auto";
-          localStorage.setItem(AMBIENCE_PREF_KEY, ambienceMode);
-          applyAmbienceTheme();
-        });
-      });
-
-      applyAmbienceTheme();
-      setInterval(() => {
-        if (ambienceMode === "auto") applyAmbienceTheme();
-      }, 60000);
-
+      /* =====================================================================
+         16. التحديث الشامل للواجهة وتشغيل النظام عند التحميل
+         ===================================================================== */
       function escapeHtml(str) {
         return String(str || "")
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;")
           .replace(/"/g, "&quot;")
-          .replace(/'/g, "&#039;");
+          .replace(/'/g, "&#39;");
       }
 
       function renderAll() {
         checkAutomaticWeeklyReset();
         syncHeaderUserUI();
+        renderTimerDisplay(false);
         renderWeeklyAndAchievements();
         renderDailyBoostCard();
         renderGrowingScene();
         renderWinWall();
         renderTasksAndReviews();
         renderSubjects();
-        renderLeaderboardAndHonor();
         renderSprintBanner();
         renderRoomFeed();
         renderRoomPointsLog();
+        renderLeaderboardAndHonor();
       }
 
-      renderTimerDisplay(false);
       renderAll();
       initFirebaseRoom(currentRoom);
     })();

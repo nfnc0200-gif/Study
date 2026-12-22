@@ -2205,7 +2205,8 @@
         const localScore = scoreUserSnapshot(state);
         const cloudScore = scoreUserSnapshot(cloudSnap);
         const isFreshDevice = !localStorage.getItem(STORAGE_KEY) || localScore <= 25;
-        if (localModTs > 0 && cloudModTs <= localModTs && !(isFreshDevice && cloudScore > localScore)) {
+        const cloudHasHigherData = cloudScore > localScore + 15;
+        if (localModTs > 0 && cloudModTs <= localModTs && !(isFreshDevice && cloudScore > localScore) && !cloudHasHigherData) {
           cloudUserStateHydrated = true;
           if (cloudModTs < localModTs) {
             writeMyCloudUserState(true);
@@ -2265,11 +2266,14 @@
          ===================================================================== */
       function createBackupSnapshotFile() {
         try {
+          const acctName = getCurrentAuthUsername() || state.profile.name || "account";
           const backupBundle = {
             app: "mozakra",
-            version: 2,
+            version: 3,
             exportedAt: new Date().toISOString(),
             uid: myUid,
+            accountKey: getAccountSyncKey() || myUid,
+            accountUsername: acctName,
             room: currentRoom,
             state
           };
@@ -2309,6 +2313,10 @@
         const restored = normalizeSnapshot(candidateData, base, { ignoreResetEpochFilter: true });
         restored.resetEpoch = 0;
         restored.lastModifiedAt = Date.now();
+        const activeAcctName = getCurrentAuthUsername();
+        if (activeAcctName) {
+          restored.profile.name = activeAcctName;
+        }
         localStorage.setItem(RESET_EPOCH_PREFIX + myUid, "0");
 
         state = restored;
@@ -2378,7 +2386,12 @@
             if (roomResp.ok) {
               const roomSnap = await roomResp.json();
               const acctKeyRest = getAccountSyncKey();
-              const cloudUserSnap = (acctKeyRest && roomSnap?.user_states?.[acctKeyRest]) || roomSnap?.user_states?.[myUid];
+              const sessNameRest = getCurrentAuthUsername();
+              const legacyAcctUid = sessNameRest ? authAccountUidFromUsername(sessNameRest) : "";
+              const cloudUserSnap =
+                (acctKeyRest && roomSnap?.user_states?.[acctKeyRest]) ||
+                (legacyAcctUid && roomSnap?.user_states?.[legacyAcctUid]) ||
+                roomSnap?.user_states?.[myUid];
               if (cloudUserSnap && typeof cloudUserSnap === "object") {
                 const cleanCloud = normalizeSnapshot(cloudUserSnap, base, { ignoreResetEpochFilter: true });
                 const cloudScore = scoreUserSnapshot(cleanCloud);
@@ -3075,15 +3088,16 @@
       /* =====================================================================
          9. الاتصال بـ Firebase Realtime Database والمزامنة المستمرة
          ===================================================================== */
-      const RELIABLE_ONLINE_TTL_MS = 5 * 60 * 1000;
+      const RELIABLE_ONLINE_TTL_MS = 28 * 1000;
+      const PRESENCE_HEARTBEAT_MS = 8 * 1000;
       function isMemberCurrentlyOnline(m) {
         if (!m || !m.uid) return false;
         if (m.uid === myUid) return !isPageClosing;
         if (m.isOnline === false || m.presenceState === "offline" || m.liveStatus === "offline") return false;
-        if (m.isOnline === true || m.presenceState === "online") return true;
         const lastSeen = Number(m.updatedAt) || 0;
-        if (!lastSeen) return true;
-        return (Date.now() - lastSeen) <= RELIABLE_ONLINE_TTL_MS;
+        if (lastSeen > 0 && (Date.now() - lastSeen) > RELIABLE_ONLINE_TTL_MS) return false;
+        if (m.isOnline === true || m.presenceState === "online") return true;
+        return lastSeen > 0;
       }
 
       function formatLastSeenAgo(ts) {
@@ -3437,9 +3451,13 @@
 
             if (roomData.user_states) {
               const acctKey = getAccountSyncKey();
-              const cloudCandidate = (acctKey && roomData.user_states[acctKey])
-                || roomData.user_states[myUid]
-                || null;
+              const sessName = getCurrentAuthUsername();
+              const legacyAcctUid = sessName ? authAccountUidFromUsername(sessName) : "";
+              const cloudCandidate =
+                (acctKey && roomData.user_states[acctKey]) ||
+                (legacyAcctUid && roomData.user_states[legacyAcctUid]) ||
+                roomData.user_states[myUid] ||
+                null;
               if (cloudCandidate) {
                 hydrateFromCloudUserState(cloudCandidate);
               }
@@ -3671,8 +3689,10 @@
           renderLeaderboardAndHonor();
         }
       });
+      let hiddenOfflineTimer = null;
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {
+          clearTimeout(hiddenOfflineTimer);
           if (isRunning) {
             if (openSessionMode && openStartedAtMs > 0) {
               openElapsedSecs = Math.max(0, Math.floor((Date.now() - openStartedAtMs) / 1000));
@@ -3682,8 +3702,29 @@
             renderTimerDisplay(true);
           }
           markUserOnlineAutomatically();
+        } else {
+          clearTimeout(hiddenOfflineTimer);
+          hiddenOfflineTimer = setTimeout(() => {
+            if (document.visibilityState === "hidden" && !isPageClosing) {
+              const offlineRec = buildMemberRecord(false);
+              try {
+                if (dbMembersRef && typeof dbMembersRef.child === "function") {
+                  dbMembersRef.child(myUid).update({
+                    isOnline: false,
+                    presenceState: "offline",
+                    updatedAt: Date.now()
+                  }).catch(() => {});
+                }
+                const url = buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/members/${encodeURIComponent(myUid)}`);
+                if (navigator.sendBeacon) {
+                  navigator.sendBeacon(url, new Blob([JSON.stringify(offlineRec)], { type: "application/json" }));
+                }
+              } catch (_) {}
+            }
+          }, 2500);
         }
       });
+      window.addEventListener("freeze", markUserOfflineAutomatically);
 
       function initFirebaseRoom(roomCode) {
         isPageClosing = false;
@@ -3923,20 +3964,20 @@
         pullRoomSnapshotViaRest();
 
         heartbeatTimer = setInterval(() => {
-          if (!isPageClosing && document.visibilityState === "visible") {
+          if (!isPageClosing) {
             writeMyMemberToFirebase(true);
           }
-        }, 60000);
+        }, PRESENCE_HEARTBEAT_MS);
 
         restPollTimer = setInterval(() => {
-          if (!isPageClosing && document.visibilityState === "visible") {
+          if (!isPageClosing) {
             const sdkConnected = Boolean(dbConnectedRef);
             if (!sdkConnected || permissionDeniedShown) {
               pullRoomSnapshotViaRest();
             }
             renderLeaderboardAndHonor();
           }
-        }, 25000);
+        }, 5000);
       }
 
       /* =====================================================================
@@ -7060,7 +7101,9 @@
         setAuthModalVisible(false);
         initFirebaseRoom(currentRoom);
         await pullRoomSnapshotViaRest();
-        saveAndSync(true);
+        if (scoreUserSnapshot(state) > 25) {
+          saveAndSync(true);
+        }
         showToast(`مرحباً ${accountRecord.username} 👋`);
       }
 

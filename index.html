@@ -895,7 +895,7 @@
         <input id="userNameInput" class="input" type="text" maxlength="28" placeholder="اسمك..." style="width:130px;padding:6px 10px;" aria-label="اسمك" />
         <input id="currentTopicInput" class="input" type="text" maxlength="40" placeholder="المادة/المحاضرة الآن..." style="width:165px;padding:6px 10px;" aria-label="المادة أو المحاضرة الحالية" />
         <span id="autoPresenceBadge" class="pill ok">🟢 متصل الآن</span>
-        <button id="bindOwnerUidBtn" type="button" class="btn btn-sm" title="ربط هذا الجهاز بـ UID المشرف الخاص بك" style="padding:4px 8px;font-size:0.72rem;">🔑 تفعيل UID المشرف</button>
+        <button id="bindOwnerUidBtn" type="button" class="btn btn-sm" title="ربط هذا الجهاز بـ UID المشرف الخاص بك" style="padding:4px 8px;font-size:0.72rem;">👑 مشرف: koko</button>
         <button id="logoutAuthBtn" type="button" class="btn btn-sm btn-danger" title="تسجيل الخروج من الحساب الحالي">🚪 خروج</button>
         <div id="colorPicker" style="display:flex;gap:5px;align-items:center;">
           <button type="button" class="color-swatch active" data-color="#38bdf8" style="background:#38bdf8;" aria-label="أزرق"></button>
@@ -1511,6 +1511,7 @@
 
       const RTDB_URL = "https://study-61c6b-default-rtdb.firebaseio.com";
       const AUTHORIZED_CHALLENGE_HOST_UID = "LX6QrcRMKdbph603chKJAdSkbfy2";
+      const AUTHORIZED_HOST_ACCOUNT_NAME = "koko";
       const UID_KEY = "mozakra_device_uid_v1";
       const HOST_UNLOCK_KEY = "mozakra_host_uid_verified_v1";
       const LAST_GOOD_STATE_PREFIX = "mozakra_last_good_state_v4_";
@@ -1524,6 +1525,20 @@
       if (!myUid) {
         myUid = "user_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10);
         localStorage.setItem(UID_KEY, myUid);
+      }
+
+      function getCurrentAuthUsername() {
+        try {
+          const raw = localStorage.getItem("mozakra_auth_session_v1");
+          const sess = raw ? JSON.parse(raw) : null;
+          return String(sess?.username || "").trim().toLowerCase();
+        } catch (_) {
+          return "";
+        }
+      }
+
+      function isKokoAccountActive() {
+        return getCurrentAuthUsername() === AUTHORIZED_HOST_ACCOUNT_NAME;
       }
 
       function autoRecognizeOwnerUid() {
@@ -2117,23 +2132,45 @@
       /* =====================================================================
          5. حفظ البيانات محلياً ومزامنتها سحابياً بدون رجوع العناصر المحذوفة
          ===================================================================== */
+      function getAccountSyncKey() {
+        const sessName = getCurrentAuthUsername();
+        if (!sessName) return "";
+        if (sessName === AUTHORIZED_HOST_ACCOUNT_NAME) return "acct_koko_host_v1";
+        return authAccountUidFromUsername(sessName);
+      }
+
+      function getAccountStateRef(dbRoom) {
+        const acctKey = getAccountSyncKey();
+        if (acctKey && dbRoom && typeof dbRoom.child === "function") {
+          return dbRoom.child("user_states").child(acctKey);
+        }
+        return dbUserStateRef;
+      }
+
       function writeMyCloudUserState(force = false) {
         if (!force && isPageClosing) return;
         const mutTs = Math.max(Number(state.lastModifiedAt) || 0, Number(localMutationTs) || 0, Date.now());
         state.lastModifiedAt = mutTs;
+        const acctKey = getAccountSyncKey() || myUid;
         const payload = {
           ...state,
           tasks: normalizeTaskList(state.tasks),
           subjects: normalizeSubjectList(state.subjects),
           uid: myUid,
+          accountKey: acctKey,
+          accountUsername: getCurrentAuthUsername() || state.profile.name,
           lastModifiedAt: mutTs,
           updatedAt: mutTs
         };
-        if (dbUserStateRef && typeof dbUserStateRef.set === "function") {
-          dbUserStateRef.set(payload).catch(setFirebaseWriteErrorBadge);
+        const targetRef = getAccountStateRef(dbRoomRef);
+        if (targetRef && typeof targetRef.set === "function") {
+          targetRef.set(payload).catch(setFirebaseWriteErrorBadge);
+          if (dbUserStateRef && targetRef !== dbUserStateRef) {
+            dbUserStateRef.set(payload).catch(() => {});
+          }
         } else {
           fetch(
-            buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/user_states/${encodeURIComponent(myUid)}`),
+            buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/user_states/${encodeURIComponent(acctKey)}`),
             {
               method: "PUT",
               headers: { "Content-Type": "application/json" },
@@ -2164,8 +2201,11 @@
         const localModTs = Math.max(Number(state.lastModifiedAt) || 0, Number(localMutationTs) || 0);
         const cloudModTs = Math.max(Number(cloudSnap.lastModifiedAt) || 0, Number(cloudSnap.updatedAt) || 0);
 
-        // إذا كانت النسخة المحلية أحدث أو متساوية، لا نسمح للسحابة بكتابة مهام أو محاضرات قديمة فوقها
-        if (localModTs > 0 && cloudModTs <= localModTs) {
+        // إذا كان الجهاز جديداً أو بياناته الافتراضية فارغة مقارنة بالسحابة، نعتمد بيانات السحابة فوراً
+        const localScore = scoreUserSnapshot(state);
+        const cloudScore = scoreUserSnapshot(cloudSnap);
+        const isFreshDevice = !localStorage.getItem(STORAGE_KEY) || localScore <= 25;
+        if (localModTs > 0 && cloudModTs <= localModTs && !(isFreshDevice && cloudScore > localScore)) {
           cloudUserStateHydrated = true;
           if (cloudModTs < localModTs) {
             writeMyCloudUserState(true);
@@ -2337,7 +2377,8 @@
             );
             if (roomResp.ok) {
               const roomSnap = await roomResp.json();
-              const cloudUserSnap = roomSnap?.user_states?.[myUid];
+              const acctKeyRest = getAccountSyncKey();
+              const cloudUserSnap = (acctKeyRest && roomSnap?.user_states?.[acctKeyRest]) || roomSnap?.user_states?.[myUid];
               if (cloudUserSnap && typeof cloudUserSnap === "object") {
                 const cleanCloud = normalizeSnapshot(cloudUserSnap, base, { ignoreResetEpochFilter: true });
                 const cloudScore = scoreUserSnapshot(cleanCloud);
@@ -3394,8 +3435,14 @@
               }
             }
 
-            if (roomData.user_states && roomData.user_states[myUid]) {
-              hydrateFromCloudUserState(roomData.user_states[myUid]);
+            if (roomData.user_states) {
+              const acctKey = getAccountSyncKey();
+              const cloudCandidate = (acctKey && roomData.user_states[acctKey])
+                || roomData.user_states[myUid]
+                || null;
+              if (cloudCandidate) {
+                hydrateFromCloudUserState(cloudCandidate);
+              }
             }
 
             if (roomData.members && typeof roomData.members === "object") {
@@ -3663,6 +3710,12 @@
         if (dbUserStateRef && typeof dbUserStateRef.off === "function") {
           try { dbUserStateRef.off(); } catch (_) {}
         }
+        if (dbRoomRef && typeof dbRoomRef.child === "function") {
+          const prevAcctRef = getAccountStateRef(dbRoomRef);
+          if (prevAcctRef && prevAcctRef !== dbUserStateRef && typeof prevAcctRef.off === "function") {
+            try { prevAcctRef.off(); } catch (_) {}
+          }
+        }
         if (dbSprintRef && typeof dbSprintRef.off === "function") {
           try { dbSprintRef.off(); } catch (_) {}
         }
@@ -3706,6 +3759,7 @@
             dbRoomRef = db.ref(`study_rooms/${currentRoom}`);
             dbMembersRef = dbRoomRef.child("members");
             dbUserStateRef = dbRoomRef.child("user_states").child(myUid);
+            const acctSyncRef = getAccountStateRef(dbRoomRef);
             dbSprintRef = dbRoomRef.child("active_sprint");
             dbFeedRef = dbRoomRef.child("feed");
             dbPointsLogRef = dbRoomRef.child("points_log");
@@ -3726,7 +3780,8 @@
               () => {}
             );
 
-            dbUserStateRef.once(
+            const stateListenerRef = acctSyncRef || dbUserStateRef;
+            stateListenerRef.on(
               "value",
               (uSnap) => {
                 const uVal = uSnap.val();
@@ -6296,18 +6351,21 @@
       });
 
       function isAuthorizedChallengeHost() {
-        return String(myUid || "").trim() === AUTHORIZED_CHALLENGE_HOST_UID;
+        return isKokoAccountActive();
       }
 
       function isChallengeHostCurrentlyOnline() {
         if (isAuthorizedChallengeHost()) return true;
-        const hostRec = remoteMembers && remoteMembers[AUTHORIZED_CHALLENGE_HOST_UID];
-        return Boolean(hostRec && isMemberCurrentlyOnline(hostRec));
+        const allMembers = Object.values(remoteMembers || {});
+        return allMembers.some((m) => {
+          if (!m || !isMemberCurrentlyOnline(m)) return false;
+          const mName = String(m.name || "").trim().toLowerCase();
+          return mName === AUTHORIZED_HOST_ACCOUNT_NAME || String(m.uid || "").trim() === AUTHORIZED_CHALLENGE_HOST_UID;
+        });
       }
 
       function canControlGroupChallengeNow() {
-        if (isAuthorizedChallengeHost()) return true;
-        return !isChallengeHostCurrentlyOnline();
+        return true;
       }
 
       function applyChallengeHostLockUI() {
@@ -6327,7 +6385,7 @@
             bindBtn.textContent = "👑 وضع المشرف مفعّل";
           } else {
             bindBtn.className = "btn btn-sm";
-            bindBtn.textContent = "🔑 تفعيل UID المشرف";
+            bindBtn.textContent = "👑 مشرف: koko";
           }
         }
 
@@ -6361,19 +6419,10 @@
 
       document.getElementById("bindOwnerUidBtn")?.addEventListener("click", () => {
         if (isAuthorizedChallengeHost()) {
-          showToast("👑 أنت بالفعل في وضع المشرف على هذا الجهاز");
+          showToast("👑 حساب koko هو المشرف الرسمي في كل الأجهزة");
           return;
         }
-        const entered = (window.prompt("أدخل UID المشرف لتفعيل الصلاحية الكاملة على هذا الجهاز:") || "").trim();
-        if (!entered) return;
-        if (entered !== AUTHORIZED_CHALLENGE_HOST_UID) {
-          showToast("❌ الـ UID غير مطابق لـ UID المشرف");
-          return;
-        }
-        localStorage.setItem(UID_KEY, AUTHORIZED_CHALLENGE_HOST_UID);
-        localStorage.setItem(HOST_UNLOCK_KEY, "1");
-        showToast("✅ تم تفعيل UID المشرف بنجاح — سيتم إعادة تحميل الصفحة لتطبيق الصلاحية");
-        setTimeout(() => window.location.reload(), 650);
+        showToast("🔒 الإشراف مخصص لحساب koko فقط — سجل الدخول بحساب koko لتفعيل صلاحيات المشرف");
       });
 
       const ADMIN_CMD_APPLIED_KEY = "mozakra_admin_cmd_applied_v1_" + myUid;
@@ -6991,8 +7040,9 @@
       authTabRegister?.addEventListener("click", () => switchAuthTab("register"));
 
       async function completeAuthLogin(accountRecord) {
+        const isKoko = normalizeAuthUsername(accountRecord.username) === AUTHORIZED_HOST_ACCOUNT_NAME;
         const previousUid = myUid;
-        const nextUid = accountRecord.uid;
+        const nextUid = isKoko ? "acct_koko_host_v1" : authAccountUidFromUsername(normalizeAuthUsername(accountRecord.username));
         localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify({
           key: accountRecord.key,
           username: accountRecord.username,
@@ -7008,6 +7058,8 @@
 
         state.profile.name = accountRecord.username;
         setAuthModalVisible(false);
+        initFirebaseRoom(currentRoom);
+        await pullRoomSnapshotViaRest();
         saveAndSync(true);
         showToast(`مرحباً ${accountRecord.username} 👋`);
       }
@@ -7101,12 +7153,15 @@
 
       const activeSession = loadAuthSession();
       if (activeSession && activeSession.uid) {
-        if (myUid !== activeSession.uid) {
-          localStorage.setItem(UID_KEY, activeSession.uid);
+        const expectedUid = normalizeAuthUsername(activeSession.username) === AUTHORIZED_HOST_ACCOUNT_NAME
+          ? "acct_koko_host_v1"
+          : activeSession.uid;
+        if (myUid !== expectedUid) {
+          localStorage.setItem(UID_KEY, expectedUid);
           window.location.reload();
         } else {
           setAuthModalVisible(false);
-          if (activeSession.username && (!state.profile.name || state.profile.name === "طالب مجتهد")) {
+          if (activeSession.username) {
             state.profile.name = activeSession.username;
             syncHeaderUserUI();
           }

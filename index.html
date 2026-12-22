@@ -6701,23 +6701,8 @@
             }).catch(() => {});
           }
 
-          if (dbRoomRef && typeof dbRoomRef.child === "function") {
-            dbRoomRef.child("user_states").child(targetUid).update({
-              points: nextPts,
-              adminAdjustVersion: nextTargetVer,
-              updatedAt: updatedRec.updatedAt
-            }).catch(() => {});
-          } else {
-            fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/user_states/${encodeURIComponent(targetUid)}`), {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                points: nextPts,
-                adminAdjustVersion: nextTargetVer,
-                updatedAt: updatedRec.updatedAt
-              })
-            }).catch(() => {});
-          }
+          // لا نعدّل user_states مباشرة قبل تطبيق أمر admin_adjustments على جهاز العضو
+          // حتى لا يُحتسب التعديل مرتين (مرة من user_states ومرة من admin_adjustments)
 
           const logEntry = {
             id: "pl_adm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),

@@ -913,6 +913,9 @@
         <button id="restoreDataBtn" type="button" class="btn btn-sm btn-primary" title="استرجاع أحدث نسخة كانت لديك قبل التصفير أو التعديل">
           ♻️ استرجاع بيانات
         </button>
+        <button id="restoreFromBackupFileBtn" type="button" class="btn btn-sm btn-warn" title="استرد بياناتي من ملف النسخة الاحتياطية JSON">
+          📂 استرد بياناتي من ملف النسخة الاحتياطية
+        </button>
         <input id="restoreBackupFileInput" type="file" accept="application/json,.json" style="display:none;" aria-label="اختيار ملف نسخة احتياطية" />
         <button id="schoolPointsBtn" type="button" class="btn btn-sm btn-school" title="إضافة +50 نقطة للمدرسة فوراً">
           🏫 المدرسة (+50 نقطة)
@@ -2374,6 +2377,9 @@
       document.getElementById("backupDataBtn")?.addEventListener("click", createBackupSnapshotFile);
       document.getElementById("restoreDataBtn")?.addEventListener("click", () => {
         triggerSmartRestore();
+      });
+      document.getElementById("restoreFromBackupFileBtn")?.addEventListener("click", () => {
+        document.getElementById("restoreBackupFileInput")?.click();
       });
 
       document.getElementById("restoreBackupFileInput")?.addEventListener("change", (e) => {

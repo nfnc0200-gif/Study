@@ -6511,9 +6511,10 @@
         const nextVer = (Number(state.adminAdjustVersion) || 0) + 1;
         state.adminAdjustVersion = nextVer;
 
+        const skipRemoteLog = Boolean(cmd.skipRemoteLog);
         if (cmd.action === "zero_points") {
           state.points = 0;
-          if (oldPts > 0) {
+          if (oldPts > 0 && !skipRemoteLog) {
             publishPointsChange(-oldPts, reason, 0, 0);
           }
           showToast(`⚠️ تم تصفير نقاطك بواسطة المشرف (${reason})`);
@@ -6528,13 +6529,17 @@
           const groupId = logAchievement(reason, "admin_add", dPts, dMins, "Live", dPts);
           recordEarnedPoints(dPts, reason, "admin_add", { groupId, minutes: dMins, xp: dPts });
           recordLectureOrAchievement(`${reason} (+${dPts} نقطة)`, "achievement", "إضافة من المشرف", { groupId, points: dPts, minutes: dMins });
-          publishPointsChange(dPts, reason, state.points, dMins);
+          if (!skipRemoteLog) {
+            publishPointsChange(dPts, reason, state.points, dMins);
+          }
           playCheerSound("hype");
           showToast(`🎁 أضاف لك المشرف (+${dPts} نقطة • +${dMins} دقيقة) — ${reason}`);
         } else if (cmd.action === "deduct") {
           if (dPts > 0) addPointsSafely(-dPts);
           if (dMins > 0) deductStudyMinutesSafely(dMins, todayISO());
-          publishPointsChange(-dPts, reason, state.points, -dMins);
+          if (!skipRemoteLog) {
+            publishPointsChange(-dPts, reason, state.points, -dMins);
+          }
           showToast(`⚠️ تم خصم (${dPts} نقطة • ${dMins} دقيقة) بواسطة المشرف`);
         }
 
@@ -6757,6 +6762,7 @@
           deltaPoints: ptsInput,
           deltaMinutes: minsInput,
           reason,
+          skipRemoteLog: true,
           issuedBy: myUid,
           issuedAt: Date.now()
         };

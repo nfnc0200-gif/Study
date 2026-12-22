@@ -3,6 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b1021" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="مذاكرة" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2338bdf8'/%3E%3Cstop offset='1' stop-color='%23818cf8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='512' height='512' rx='112' fill='url(%23g)'/%3E%3Ctext x='50%25' y='56%25' dominant-baseline='middle' text-anchor='middle' font-family='system-ui,sans-serif' font-weight='900' font-size='280' fill='%23050814'%3E%D9%85%3C/text%3E%3C/svg%3E" />
   <title>مذاكرة — لوحة التركيز والتنافس</title>
 
   <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
@@ -3156,7 +3162,14 @@
           return;
         }
 
-        if (!isUserOpenAndPresentNow()) {
+        if (
+          incomingSprint &&
+          incomingSprint.status === "completed" &&
+          incomingSprint.id &&
+          !hasAlreadyRewardedSprint(incomingSprint.id) &&
+          !soloPriorityMode
+        ) {
+          awardSharedSprintCompletionToMe(incomingSprint);
           return;
         }
 
@@ -3406,15 +3419,6 @@
       function markUserOfflineAutomatically() {
         if (isPageClosing) return;
         isPageClosing = true;
-        if (!soloPriorityMode && activeSprint && activeSprint.status === "active" && currentSprintParticipation) {
-          currentSprintParticipation = null;
-          lastAutoStartedSprintId = null;
-          if (isRunning) {
-            clearInterval(timerId);
-            isRunning = false;
-            startPauseBtn.textContent = "تشغيل";
-          }
-        }
         if (heartbeatTimer) {
           clearInterval(heartbeatTimer);
           heartbeatTimer = null;
@@ -3477,9 +3481,15 @@
         }
       });
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "hidden") {
-          markUserOfflineAutomatically();
-        } else if (document.visibilityState === "visible") {
+        if (document.visibilityState === "visible") {
+          if (isRunning) {
+            if (openSessionMode && openStartedAtMs > 0) {
+              openElapsedSecs = Math.max(0, Math.floor((Date.now() - openStartedAtMs) / 1000));
+            } else if (!openSessionMode && timerEndAtMs > 0) {
+              secondsLeft = Math.max(0, Math.ceil((timerEndAtMs - Date.now()) / 1000));
+            }
+            renderTimerDisplay(true);
+          }
           markUserOnlineAutomatically();
         }
       });
@@ -3820,6 +3830,31 @@
       let timerId = null;
       let isRunning = false;
       let continuousFocusSecs = 0;
+      let timerEndAtMs = 0;
+      let openStartedAtMs = 0;
+      const SPRINT_PARTICIPATION_KEY = "mozakra_sprint_participation_v1_" + myUid;
+
+      function loadSprintParticipation() {
+        try {
+          const raw = localStorage.getItem(SPRINT_PARTICIPATION_KEY);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          return parsed && parsed.sprintId ? parsed : null;
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function saveSprintParticipation(partObj) {
+        currentSprintParticipation = partObj || null;
+        try {
+          if (partObj) {
+            localStorage.setItem(SPRINT_PARTICIPATION_KEY, JSON.stringify(partObj));
+          } else {
+            localStorage.removeItem(SPRINT_PARTICIPATION_KEY);
+          }
+        } catch (_) {}
+      }
 
       const flipMinsEl = document.getElementById("flipMins");
       const flipSecsEl = document.getElementById("flipSecs");
@@ -3902,26 +3937,22 @@
       function awardSharedSprintCompletionToMe(sprintObj) {
         if (!sprintObj || !sprintObj.id || hasAlreadyRewardedSprint(sprintObj.id)) return;
 
-        if (!isUserOpenAndPresentNow()) {
-          currentSprintParticipation = null;
-          lastAutoStartedSprintId = null;
-          return;
-        }
-
         if (soloPriorityMode) {
-          currentSprintParticipation = null;
+          saveSprintParticipation(null);
           lastAutoStartedSprintId = null;
           return;
         }
 
+        const storedPart = currentSprintParticipation || loadSprintParticipation();
         const participation =
-          currentSprintParticipation && currentSprintParticipation.sprintId === sprintObj.id
-            ? currentSprintParticipation
-            : null;
-        if (!participation || lastAutoStartedSprintId !== sprintObj.id) {
-          currentSprintParticipation = null;
-          return;
-        }
+          storedPart && storedPart.sprintId === sprintObj.id
+            ? storedPart
+            : {
+                sprintId: sprintObj.id,
+                joinedAt: Number(sprintObj.startedAt) || Date.now(),
+                joinedRemainingSecs: Math.max(1, Number(sprintObj.durationMins) || 60) * 60,
+                joinedLate: false
+              };
 
         const fullSprintMins = Math.max(1, Math.min(240, Number(sprintObj.durationMins) || 60));
         const sprintStartedAt = Number(sprintObj.startedAt) || Date.now();
@@ -4087,12 +4118,12 @@
         const sprintStartMs = Number(activeSprint.startedAt) || nowMs;
         const isLate = (nowMs - sprintStartMs) > 15000;
         if (!currentSprintParticipation || currentSprintParticipation.sprintId !== activeSprint.id) {
-          currentSprintParticipation = {
+          saveSprintParticipation({
             sprintId: activeSprint.id,
             joinedAt: nowMs,
             joinedRemainingSecs: remSecs,
             joinedLate: isLate
-          };
+          });
         }
 
         openSessionMode = false;
@@ -4133,6 +4164,11 @@
         }
         clearInterval(timerId);
         isRunning = true;
+        if (openSessionMode) {
+          openStartedAtMs = Date.now() - (openElapsedSecs * 1000);
+        } else {
+          timerEndAtMs = Date.now() + (secondsLeft * 1000);
+        }
         startPauseBtn.textContent = "إيقاف مؤقت";
         timerStatusPill.className = "pill ok";
         if (openSessionMode) {
@@ -4151,17 +4187,20 @@
           }
 
           if (openSessionMode) {
-            openElapsedSecs += 1;
+            openElapsedSecs = Math.max(0, Math.floor((Date.now() - openStartedAtMs) / 1000));
             renderTimerDisplay(openElapsedSecs % 60 === 0);
             return;
           }
 
-          if (secondsLeft > 0) {
+          const nextSecs = Math.max(0, Math.ceil((timerEndAtMs - Date.now()) / 1000));
+          if (nextSecs > 0) {
             const prevM = Math.floor(secondsLeft / 60);
-            secondsLeft -= 1;
+            secondsLeft = nextSecs;
             const nextM = Math.floor(secondsLeft / 60);
             renderTimerDisplay(prevM !== nextM);
           } else {
+            secondsLeft = 0;
+            renderTimerDisplay(true);
             clearInterval(timerId);
             isRunning = false;
             startPauseBtn.textContent = "تشغيل";
@@ -4245,12 +4284,12 @@
         const sprintStartMs = Number(sprintObj.startedAt) || nowMs;
         const isLate = (nowMs - sprintStartMs) > 15000;
         if (!currentSprintParticipation || currentSprintParticipation.sprintId !== sprintObj.id) {
-          currentSprintParticipation = {
+          saveSprintParticipation({
             sprintId: sprintObj.id,
             joinedAt: nowMs,
             joinedRemainingSecs: remSecs,
             joinedLate: isLate
-          };
+          });
         }
 
         openSessionMode = false;
@@ -4455,12 +4494,12 @@
             actionSeq: nextSeq
           };
           lastAutoStartedSprintId = resumedObj.id;
-          currentSprintParticipation = {
+          saveSprintParticipation({
             sprintId: resumedObj.id,
             joinedAt: nowTs,
             joinedRemainingSecs: Math.max(1, Math.floor(remMs / 1000)),
             joinedLate: false
-          };
+          });
           writeSprintToFirebase(resumedObj);
           pushRoomEvent(`▶️ ${state.profile.name} استأنف التحدي الجماعي!`, "sprint_resume");
           if (!soloPriorityMode) {
@@ -4491,12 +4530,12 @@
           actionSeq: nextSeq
         };
         lastAutoStartedSprintId = sprintObj.id;
-        currentSprintParticipation = {
+        saveSprintParticipation({
           sprintId: sprintObj.id,
           joinedAt: nowTs,
           joinedRemainingSecs: mins * 60,
           joinedLate: false
-        };
+        });
         writeSprintToFirebase(sprintObj);
 
         const topicTxt = sprintTopic ? ` • المادة: ${sprintTopic}` : "";
@@ -6613,6 +6652,13 @@
         const ok = window.confirm("سيتم تصفير كل الساعات والنقاط والإنجازات والـ XP والاستريك والبدء من الصفر تماماً. متابعة؟");
         if (ok) hardResetAllData();
       });
+
+      // تسجيل Service Worker لتفعيل التثبيت كتطبيق (PWA)
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", () => {
+          navigator.serviceWorker.register("./sw.js").catch(() => {});
+        });
+      }
 
       checkAutomaticWeeklyReset();
       renderTimerDisplay();

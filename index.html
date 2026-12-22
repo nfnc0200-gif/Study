@@ -61,8 +61,8 @@
 
     .card {
       background: var(--glass);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
       padding: 18px;
@@ -748,6 +748,10 @@
       .stats-strip { grid-template-columns: repeat(2, 1fr); }
       .flip-card { width: 92px; height: 100px; }
       .flip-num { font-size: 2.65rem; }
+      .card, .auth-gate-backdrop, .reason-modal-backdrop {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+      }
     }
   
     /* طبقة تسجيل الدخول بالاسم والباسورد (بدون المساس بأي ميزة حالية) */
@@ -2257,7 +2261,7 @@
         } else {
           cloudSyncDebounceTimer = setTimeout(() => {
             if (!isPageClosing) writeMyCloudUserState(false);
-          }, 1200);
+          }, 2500);
         }
       }
 
@@ -3088,8 +3092,8 @@
       /* =====================================================================
          9. الاتصال بـ Firebase Realtime Database والمزامنة المستمرة
          ===================================================================== */
-      const RELIABLE_ONLINE_TTL_MS = 28 * 1000;
-      const PRESENCE_HEARTBEAT_MS = 8 * 1000;
+      const RELIABLE_ONLINE_TTL_MS = 75 * 1000;
+      const PRESENCE_HEARTBEAT_MS = 25 * 1000;
       function isMemberCurrentlyOnline(m) {
         if (!m || !m.uid) return false;
         if (m.uid === myUid) return !isPageClosing;
@@ -3620,9 +3624,7 @@
         } else {
           syncViaRestFallback(activeOnline);
         }
-        if (activeOnline) {
-          writeMyCloudUserState(false);
-        }
+        // Avoid pushing full user_states snapshot on every presence heartbeat
       }
 
       function markUserOfflineAutomatically() {
@@ -3961,23 +3963,25 @@
         }
 
         writeMyMemberToFirebase(true);
-        pullRoomSnapshotViaRest();
+        if (!db) {
+          pullRoomSnapshotViaRest();
+        }
 
         heartbeatTimer = setInterval(() => {
-          if (!isPageClosing) {
+          if (!isPageClosing && document.visibilityState === "visible") {
             writeMyMemberToFirebase(true);
           }
         }, PRESENCE_HEARTBEAT_MS);
 
         restPollTimer = setInterval(() => {
-          if (!isPageClosing) {
+          if (!isPageClosing && document.visibilityState === "visible") {
             const sdkConnected = Boolean(dbConnectedRef);
             if (!sdkConnected || permissionDeniedShown) {
               pullRoomSnapshotViaRest();
             }
             renderLeaderboardAndHonor();
           }
-        }, 5000);
+        }, 15000);
       }
 
       /* =====================================================================

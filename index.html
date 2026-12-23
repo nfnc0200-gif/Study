@@ -11,6 +11,9 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2338bdf8'/%3E%3Cstop offset='1' stop-color='%23818cf8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='512' height='512' rx='112' fill='url(%23g)'/%3E%3Ctext x='50%25' y='56%25' dominant-baseline='middle' text-anchor='middle' font-family='system-ui,sans-serif' font-weight='900' font-size='280' fill='%23050814'%3E%D9%85%3C/text%3E%3C/svg%3E" />
   <title>مذاكرة — لوحة التركيز والتنافس</title>
 
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://study-61c6b-default-rtdb.firebaseio.com" crossorigin />
+  <link rel="dns-prefetch" href="https://study-61c6b-default-rtdb.firebaseio.com" />
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
@@ -2228,22 +2231,30 @@
           lastModifiedAt: mutTs,
           updatedAt: mutTs
         };
+        const urlAcct = buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/user_states/${encodeURIComponent(acctKey)}`);
+        const useKeepalive = Boolean(force && isPageClosing);
+        if (useKeepalive) {
+          try {
+            const bodyStr = JSON.stringify(payload);
+            if (navigator.sendBeacon) {
+              navigator.sendBeacon(urlAcct, new Blob([bodyStr], { type: "application/json" }));
+            } else {
+              fetch(urlAcct, { method: "PUT", headers: { "Content-Type": "application/json" }, body: bodyStr, keepalive: true }).catch(() => {});
+            }
+          } catch (_) {}
+        }
         const targetRef = getAccountStateRef(dbRoomRef);
         if (targetRef && typeof targetRef.set === "function") {
           targetRef.set(payload).catch(setFirebaseWriteErrorBadge);
           if (dbUserStateRef && targetRef !== dbUserStateRef) {
             dbUserStateRef.set(payload).catch(() => {});
           }
-        } else {
-          fetch(
-            buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/user_states/${encodeURIComponent(acctKey)}`),
-            {
-              method: "PUT",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(payload),
-              keepalive: isPageClosing
-            }
-          ).catch(() => {});
+        } else if (!useKeepalive) {
+          fetch(urlAcct, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          }).catch(() => {});
         }
       }
 
@@ -2272,7 +2283,8 @@
         const cloudScore = scoreUserSnapshot(cloudSnap);
         const isFreshDevice = !localStorage.getItem(STORAGE_KEY) || localScore <= 25;
         const cloudHasHigherData = cloudScore > localScore + 15;
-        if (localModTs > 0 && cloudModTs <= localModTs && !(isFreshDevice && cloudScore > localScore) && !cloudHasHigherData) {
+        const localHasHigherPoints = (Number(state.points) || 0) > (Number(cloudSnap.points) || 0);
+        if (localModTs > 0 && cloudModTs <= localModTs && !(isFreshDevice && cloudScore > localScore) && (!cloudHasHigherData || localHasHigherPoints)) {
           cloudUserStateHydrated = true;
           if (cloudModTs < localModTs) {
             writeMyCloudUserState(true);
@@ -2297,6 +2309,15 @@
       }
 
       let cloudSyncDebounceTimer = null;
+      let pendingCloudWrite = false;
+      function flushPendingCloudWrite(forceKeepalive = false) {
+        if (!pendingCloudWrite && !forceKeepalive) return;
+        clearTimeout(cloudSyncDebounceTimer);
+        cloudSyncDebounceTimer = null;
+        pendingCloudWrite = false;
+        writeMyCloudUserState(Boolean(forceKeepalive));
+      }
+
       function saveAndSync(forceOverwriteBackup = false) {
         const nowTs = Date.now();
         localMutationTs = nowTs;
@@ -2317,8 +2338,15 @@
         renderAll();
         writeMyMemberToFirebase(!isPageClosing);
 
+        pendingCloudWrite = true;
         clearTimeout(cloudSyncDebounceTimer);
-        writeMyCloudUserState(Boolean(forceOverwriteBackup || isPageClosing));
+        if (forceOverwriteBackup || isPageClosing) {
+          flushPendingCloudWrite(true);
+        } else {
+          cloudSyncDebounceTimer = setTimeout(() => {
+            flushPendingCloudWrite(false);
+          }, 350);
+        }
       }
 
       /* =====================================================================
@@ -3735,6 +3763,12 @@
       function markUserOfflineAutomatically() {
         if (isPageClosing) return;
         isPageClosing = true;
+        try {
+          const serialized = JSON.stringify(state);
+          localStorage.setItem(STORAGE_KEY, serialized);
+          localStorage.setItem(LAST_GOOD_STATE_PREFIX + myUid, serialized);
+          flushPendingCloudWrite(true);
+        } catch (_) {}
         if (heartbeatTimer) {
           clearInterval(heartbeatTimer);
           heartbeatTimer = null;

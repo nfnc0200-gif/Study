@@ -163,7 +163,8 @@
       border: 1px solid var(--border); background: rgba(30, 41, 59, 0.72);
       border-radius: var(--radius-sm); padding: 8px 13px; font-size: 0.85rem; font-weight: 700;
       cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      transition: transform 0.12s, background 0.2s, border-color 0.2s, box-shadow 0.2s;
+      touch-action: manipulation; user-select: none; -webkit-tap-highlight-color: transparent;
+      transition: transform 0.08s ease-out, background 0.12s ease-out, border-color 0.12s ease-out;
     }
     .btn:hover:not(:disabled) { background: rgba(51, 65, 85, 0.88); border-color: rgba(148, 163, 184, 0.35); }
     .btn:active:not(:disabled) { transform: scale(0.97); }
@@ -887,6 +888,28 @@
       display: block;
     }
 
+
+    /* === تحسينات السرعة والاستجابة الفورية عند الضغط === */
+    button, a, input, select, textarea, label, [role="button"], .chunk-btn, .color-swatch, .item-check {
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .log-list, .points-feed-list, .deductions-feed-list, .room-feed, .win-chips, .lecture-list, .task-list {
+      contain: layout style;
+    }
+    .card {
+      contain: layout style;
+    }
+    .flip-card {
+      will-change: transform;
+      transform: translateZ(0);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -2317,11 +2340,33 @@
       }
 
       let cloudSyncDebounceTimer = null;
+      let localSaveDebounceTimer = null;
+      let memberSyncDebounceTimer = null;
       let pendingCloudWrite = false;
+      let pendingLocalSave = false;
+
+      function flushPendingLocalSave() {
+        if (!pendingLocalSave) return;
+        clearTimeout(localSaveDebounceTimer);
+        localSaveDebounceTimer = null;
+        pendingLocalSave = false;
+        try {
+          state.resetEpoch = Math.max(Number(state.resetEpoch) || 0, getResetEpochMarker());
+          state.adminAdjustVersion = Number(state.adminAdjustVersion) || 0;
+          const serialized = JSON.stringify(state);
+          localStorage.setItem(STORAGE_KEY, serialized);
+          localStorage.setItem(LAST_GOOD_STATE_PREFIX + myUid, serialized);
+          saveLocalRoomCache(buildMemberRecord(!isPageClosing));
+        } catch (_) {}
+      }
+
       function flushPendingCloudWrite(forceKeepalive = false) {
+        flushPendingLocalSave();
         if (!pendingCloudWrite && !forceKeepalive) return;
         clearTimeout(cloudSyncDebounceTimer);
         cloudSyncDebounceTimer = null;
+        clearTimeout(memberSyncDebounceTimer);
+        memberSyncDebounceTimer = null;
         pendingCloudWrite = false;
         writeMyCloudUserState(Boolean(forceKeepalive));
       }
@@ -2333,28 +2378,32 @@
         state.tasks = normalizeTaskList(state.tasks);
         state.subjects = normalizeSubjectList(state.subjects);
 
-        try {
-          state.resetEpoch = Math.max(Number(state.resetEpoch) || 0, getResetEpochMarker());
-          state.adminAdjustVersion = Number(state.adminAdjustVersion) || 0;
-          const serialized = JSON.stringify(state);
-          localStorage.setItem(STORAGE_KEY, serialized);
-          localStorage.setItem(LAST_GOOD_STATE_PREFIX + myUid, serialized);
-        } catch (_) {}
-
-        const rec = buildMemberRecord(!isPageClosing);
-        saveLocalRoomCache(rec);
+        // 1) تحديث الواجهة فوراً على أول إطار (Instant UI response)
         renderAll();
-        writeMyMemberToFirebase(!isPageClosing);
 
+        // 2) جدولة الحفظ المحلي بدون تعطيل الضغط (فوراً في حالة الإغلاق أو الحفظ الإجباري)
+        pendingLocalSave = true;
+        clearTimeout(localSaveDebounceTimer);
+        if (forceOverwriteBackup || isPageClosing) {
+          flushPendingLocalSave();
+          writeMyMemberToFirebase(!isPageClosing);
+        } else {
+          localSaveDebounceTimer = setTimeout(flushPendingLocalSave, 60);
+          clearTimeout(memberSyncDebounceTimer);
+          memberSyncDebounceTimer = setTimeout(() => {
+            writeMyMemberToFirebase(!isPageClosing);
+          }, 120);
+        }
+
+        // 3) إرسال التحديثات للسحابة بدُفعة سريعة بدون حجب الخيط الرئيسي
         pendingCloudWrite = true;
         clearTimeout(cloudSyncDebounceTimer);
         if (forceOverwriteBackup || isPageClosing) {
           flushPendingCloudWrite(true);
         } else {
-          // إرسال أسرع للسحابة (80ms) مع حفظ فوري في localStorage لضمان عدم ضياع أي نقطة عند الإغلاق
           cloudSyncDebounceTimer = setTimeout(() => {
             flushPendingCloudWrite(false);
-          }, 80);
+          }, 250);
         }
       }
 
@@ -7030,26 +7079,95 @@
 
       let renderAllRafId = 0;
       let renderAllScheduled = false;
+      let _lastRenderSig = {
+        ambienceHr: -1,
+        tasks: "",
+        subjects: "",
+        achievements: "",
+        pointsHist: "",
+        lecAch: "",
+        pastWeeks: "",
+        winWall: "",
+        feed: "",
+        deductions: "",
+        roomPts: ""
+      };
+      function _quickSig(arr) {
+        if (!Array.isArray(arr)) return "0";
+        const len = arr.length;
+        if (len === 0) return "0";
+        const first = arr[0];
+        const last = arr[len - 1];
+        return `${len}_${first?.id || ""}_${first?.done ? 1 : 0}_${last?.id || ""}_${last?.done ? 1 : 0}`;
+      }
       function _executeRenderAllNow() {
         renderAllScheduled = false;
         renderAllRafId = 0;
-        applyDynamicAmbience();
+
+        const curHr = new Date().getHours();
+        if (_lastRenderSig.ambienceHr !== curHr) {
+          _lastRenderSig.ambienceHr = curHr;
+          applyDynamicAmbience();
+        }
+
         syncHeaderUserUI();
         syncSoloPriorityUI();
         renderStatsAndBars();
         renderDailyBoostCard();
         renderGrowingSceneEffect();
-        renderWinWall();
-        renderAchievements();
-        renderMyPointsHistory();
-        renderLecturesAndAchievementsLog();
-        renderPastWeeks();
+
+        const winSig = _quickSig(state.winWall);
+        if (_lastRenderSig.winWall !== winSig) {
+          _lastRenderSig.winWall = winSig;
+          renderWinWall();
+        }
+
+        const achSig = _quickSig(state.achievements);
+        if (_lastRenderSig.achievements !== achSig) {
+          _lastRenderSig.achievements = achSig;
+          renderAchievements();
+        }
+
+        const ptsHistSig = _quickSig(state.earnedPointsLog);
+        if (_lastRenderSig.pointsHist !== ptsHistSig) {
+          _lastRenderSig.pointsHist = ptsHistSig;
+          renderMyPointsHistory();
+        }
+
+        const lecAchSig = _quickSig(state.lecturesAchievementsLog);
+        if (_lastRenderSig.lecAch !== lecAchSig) {
+          _lastRenderSig.lecAch = lecAchSig;
+          renderLecturesAndAchievementsLog();
+        }
+
+        const pwSig = String((state.pastWeeks || []).length);
+        if (_lastRenderSig.pastWeeks !== pwSig) {
+          _lastRenderSig.pastWeeks = pwSig;
+          renderPastWeeks();
+        }
+
         renderTasksAndSpacedReviews();
         renderSubjects();
         renderLeaderboardAndHonor();
-        renderRoomFeed();
-        renderRoomDeductionsLog();
-        renderRoomPointsLog();
+
+        const feedSig = _quickSig(roomFeedItems);
+        if (_lastRenderSig.feed !== feedSig) {
+          _lastRenderSig.feed = feedSig;
+          renderRoomFeed();
+        }
+
+        const dedSig = _quickSig(roomDeductionsLogs);
+        if (_lastRenderSig.deductions !== dedSig) {
+          _lastRenderSig.deductions = dedSig;
+          renderRoomDeductionsLog();
+        }
+
+        const rPtsSig = `${_quickSig(roomPointsLogs)}_${roomPointsSearchQuery}`;
+        if (_lastRenderSig.roomPts !== rPtsSig) {
+          _lastRenderSig.roomPts = rPtsSig;
+          renderRoomPointsLog();
+        }
+
         renderSprintBanner();
       }
 

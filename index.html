@@ -2283,7 +2283,15 @@
         const cloudScore = scoreUserSnapshot(cloudSnap);
         const isFreshDevice = !localStorage.getItem(STORAGE_KEY) || localScore <= 25;
         const cloudHasHigherData = cloudScore > localScore + 15;
-        const localHasHigherPoints = (Number(state.points) || 0) > (Number(cloudSnap.points) || 0);
+        const localPts = Number(state.points) || 0;
+        const cloudPts = Number(cloudSnap.points) || 0;
+        const localHasHigherPoints = localPts > cloudPts;
+        if (localHasHigherPoints && cloudAdminVer <= localAdminVer) {
+          // حماية النقاط المحلية من النقصان بسبب نسخة سحابية قديمة
+          cloudUserStateHydrated = true;
+          writeMyCloudUserState(true);
+          return;
+        }
         if (localModTs > 0 && cloudModTs <= localModTs && !(isFreshDevice && cloudScore > localScore) && (!cloudHasHigherData || localHasHigherPoints)) {
           cloudUserStateHydrated = true;
           if (cloudModTs < localModTs) {
@@ -2343,9 +2351,10 @@
         if (forceOverwriteBackup || isPageClosing) {
           flushPendingCloudWrite(true);
         } else {
+          // إرسال أسرع للسحابة (80ms) مع حفظ فوري في localStorage لضمان عدم ضياع أي نقطة عند الإغلاق
           cloudSyncDebounceTimer = setTimeout(() => {
             flushPendingCloudWrite(false);
-          }, 350);
+          }, 80);
         }
       }
 
@@ -3764,6 +3773,7 @@
         if (isPageClosing) return;
         isPageClosing = true;
         try {
+          state.lastModifiedAt = Math.max(Number(state.lastModifiedAt) || 0, Date.now());
           const serialized = JSON.stringify(state);
           localStorage.setItem(STORAGE_KEY, serialized);
           localStorage.setItem(LAST_GOOD_STATE_PREFIX + myUid, serialized);
@@ -3844,6 +3854,9 @@
           }
           markUserOnlineAutomatically();
         } else {
+          try {
+            flushPendingCloudWrite(true);
+          } catch (_) {}
           clearTimeout(hiddenOfflineTimer);
           hiddenOfflineTimer = setTimeout(() => {
             if (document.visibilityState === "hidden" && !isPageClosing) {
@@ -7015,7 +7028,11 @@
       document.getElementById("weeklyResetAllRoomBtn")?.addEventListener("click", executeAdminWeeklyResetForAll);
       document.getElementById("adminWeeklyResetAllBtn")?.addEventListener("click", executeAdminWeeklyResetForAll);
 
-      function renderAll() {
+      let renderAllRafId = 0;
+      let renderAllScheduled = false;
+      function _executeRenderAllNow() {
+        renderAllScheduled = false;
+        renderAllRafId = 0;
         applyDynamicAmbience();
         syncHeaderUserUI();
         syncSoloPriorityUI();
@@ -7034,6 +7051,16 @@
         renderRoomDeductionsLog();
         renderRoomPointsLog();
         renderSprintBanner();
+      }
+
+      function renderAll() {
+        if (renderAllScheduled) return;
+        renderAllScheduled = true;
+        if (typeof requestAnimationFrame === "function") {
+          renderAllRafId = requestAnimationFrame(_executeRenderAllNow);
+        } else {
+          setTimeout(_executeRenderAllNow, 16);
+        }
       }
 
       document.getElementById("joinRoomBtn").addEventListener("click", () => {

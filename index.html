@@ -507,6 +507,59 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
 
+    .cheer-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 300;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(6, 9, 19, 0.72);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      padding: 20px;
+      cursor: pointer;
+    }
+    .cheer-overlay.show {
+      display: flex;
+      animation: cheerFadeIn 0.25s ease;
+    }
+    .cheer-overlay-card {
+      background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 41, 59, 0.96));
+      border: 2px solid rgba(251, 191, 36, 0.65);
+      border-radius: 26px;
+      padding: 32px 28px;
+      max-width: 440px;
+      width: 100%;
+      text-align: center;
+      box-shadow: 0 28px 60px -15px rgba(0, 0, 0, 0.9), 0 0 40px -10px rgba(251, 191, 36, 0.55);
+      animation: cheerPop 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .cheer-overlay-emoji {
+      font-size: 4.5rem;
+      line-height: 1.1;
+      margin-bottom: 12px;
+    }
+    .cheer-overlay-title {
+      font-size: 1.45rem;
+      font-weight: 900;
+      color: #fde047;
+      margin-bottom: 8px;
+    }
+    .cheer-overlay-sub {
+      font-size: 1.05rem;
+      color: var(--text-main);
+      margin-bottom: 16px;
+    }
+    @keyframes cheerFadeIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    @keyframes cheerPop {
+      0% { transform: scale(0.75); opacity: 0; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+
     /* نافذة طلب سبب إضافة الوقت المنسي */
     .reason-modal-backdrop {
       position: fixed;
@@ -1494,6 +1547,15 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <div id="cheerOverlay" class="cheer-overlay" role="alertdialog" aria-live="assertive">
+    <div class="cheer-overlay-card">
+      <div class="cheer-overlay-emoji">👏🔥</div>
+      <div id="cheerOverlayTitle" class="cheer-overlay-title">جالك تشجيع!</div>
+      <div id="cheerOverlaySub" class="cheer-overlay-sub">عاش يا بطل كمل!</div>
+      <div class="log-meta">اضغط في أي مكان للإغلاق</div>
+    </div>
+  </div>
 
   <script>
     (function () {
@@ -3198,13 +3260,58 @@
         };
       }
 
-      function pushRoomEvent(text, kind = "reaction") {
+      let cheerOverlayTimer = null;
+      let lastShownCheerId = localStorage.getItem("mozakra_last_cheer_id_" + myUid) || "";
+      function showCheerOverlay(senderName, msgText, cheerId) {
+        const overlay = document.getElementById("cheerOverlay");
+        const titleEl = document.getElementById("cheerOverlayTitle");
+        const subEl = document.getElementById("cheerOverlaySub");
+        if (!overlay || !titleEl || !subEl) return;
+        if (cheerId) {
+          lastShownCheerId = cheerId;
+          try { localStorage.setItem("mozakra_last_cheer_id_" + myUid, cheerId); } catch (_) {}
+        }
+        titleEl.textContent = `${senderName || "صديقك"} شجّعك!`;
+        subEl.textContent = msgText || "عاش يا بطل كمل 🔥💪";
+        overlay.classList.add("show");
+        playCheerSound("nudge");
+        clearTimeout(cheerOverlayTimer);
+        cheerOverlayTimer = setTimeout(() => {
+          overlay.classList.remove("show");
+        }, 5500);
+      }
+      document.getElementById("cheerOverlay")?.addEventListener("click", () => {
+        document.getElementById("cheerOverlay")?.classList.remove("show");
+        clearTimeout(cheerOverlayTimer);
+      });
+
+      function checkIncomingCheerEvents(feedArr) {
+        if (!Array.isArray(feedArr) || !feedArr.length) return;
+        const myNameNorm = String(state.profile?.name || "").trim().toLowerCase();
+        const now = Date.now();
+        for (const ev of feedArr) {
+          if (!ev || ev.kind !== "nudge" || !ev.id || ev.id === lastShownCheerId) continue;
+          if (ev.uid === myUid) continue;
+          const evTs = Number(ev.ts) || 0;
+          if (evTs > 0 && now - evTs > 45000) continue;
+          const isForMeByUid = ev.targetUid && ev.targetUid === myUid;
+          const isForMeByName = ev.targetName && String(ev.targetName).trim().toLowerCase() === myNameNorm && myNameNorm.length > 0;
+          if (isForMeByUid || isForMeByName) {
+            showCheerOverlay(ev.name, "عاش يا بطل كمل 🔥💪", ev.id);
+            break;
+          }
+        }
+      }
+
+      function pushRoomEvent(text, kind = "reaction", extra = {}) {
         const entry = {
           id: "ev_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
           uid: myUid,
           name: state.profile.name,
           text: String(text || "").slice(0, 210),
           kind,
+          targetUid: extra.targetUid || "",
+          targetName: extra.targetName || "",
           timeStr: new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" }),
           ts: Date.now()
         };
@@ -3372,7 +3479,10 @@
           !hasAlreadyRewardedSprint(incomingSprint.id) &&
           !soloPriorityMode
         ) {
-          awardSharedSprintCompletionToMe(incomingSprint);
+          const storedPartCheck = currentSprintParticipation || loadSprintParticipation();
+          if (storedPartCheck && storedPartCheck.sprintId === incomingSprint.id) {
+            awardSharedSprintCompletionToMe(incomingSprint);
+          }
           return;
         }
 
@@ -3498,6 +3608,7 @@
               const feedArr = Object.values(roomData.feed).filter((x) => x && x.text);
               feedArr.sort((a, b) => (b.ts || 0) - (a.ts || 0));
               roomFeedItems = feedArr.slice(0, 20);
+              checkIncomingCheerEvents(roomFeedItems);
               renderRoomFeed();
             }
 
@@ -3913,6 +4024,7 @@
                 }
                 arr.sort((a, b) => (b.ts || 0) - (a.ts || 0));
                 roomFeedItems = arr.slice(0, 20);
+                checkIncomingCheerEvents(roomFeedItems);
                 renderRoomFeed();
               },
               (err) => setFirebaseWriteErrorBadge(err)
@@ -4191,15 +4303,10 @@
         }
 
         const storedPart = currentSprintParticipation || loadSprintParticipation();
-        const participation =
-          storedPart && storedPart.sprintId === sprintObj.id
-            ? storedPart
-            : {
-                sprintId: sprintObj.id,
-                joinedAt: Number(sprintObj.startedAt) || Date.now(),
-                joinedRemainingSecs: Math.max(1, Number(sprintObj.durationMins) || 60) * 60,
-                joinedLate: false
-              };
+        if (!storedPart || storedPart.sprintId !== sprintObj.id) {
+          return;
+        }
+        const participation = storedPart;
 
         const fullSprintMins = Math.max(1, Math.min(240, Number(sprintObj.durationMins) || 60));
         const sprintStartedAt = Number(sprintObj.startedAt) || Date.now();
@@ -5888,7 +5995,7 @@
                   </div>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
-                  ${!isMe ? `<button type="button" class="btn btn-sm btn-warn" data-nudge-name="${escapeHtml(m.name)}" title="تشجيعه">👏</button>` : ""}
+                  ${!isMe ? `<button type="button" class="btn btn-sm btn-warn" data-nudge-uid="${escapeHtml(m.uid)}" data-nudge-name="${escapeHtml(m.name)}" title="تشجيعه">👏</button>` : ""}
                   <div class="leader-pts">${Number(m.points) || 0}<div style="font-size:0.68rem;color:var(--text-muted);font-weight:600;">نقطة</div></div>
                 </div>
               </div>
@@ -5903,8 +6010,9 @@
         const btn = e.target.closest("[data-nudge-name]");
         if (!btn) return;
         const target = btn.dataset.nudgeName;
+        const targetUid = btn.dataset.nudgeUid || "";
         playCheerSound("nudge");
-        pushRoomEvent(`شجّع ${target}! عاش يا بطل كمل 🔥💪`, "nudge");
+        pushRoomEvent(`شجّع ${target}! عاش يا بطل كمل 🔥💪`, "nudge", { targetUid, targetName: target });
         showToast(`تم إرسال تشجيع إلى ${target}!`);
       });
 
@@ -6410,7 +6518,8 @@
       }
 
       function canControlGroupChallengeNow() {
-        return true;
+        if (isAuthorizedChallengeHost()) return true;
+        return !isChallengeHostCurrentlyOnline();
       }
 
       function applyChallengeHostLockUI() {

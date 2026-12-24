@@ -6010,10 +6010,17 @@
         const fbKey = btn.dataset.delRoomPtKey || "";
         const itemId = btn.dataset.delRoomPtId || "";
 
-        // حفظ بيانات العنصر قبل حذفه لإرساله لأمر الحذف عند الشخص نفسه
+        // Find the target entry before deleting it
         const targetEntry = roomPointsLogs.find((x) => (fbKey && x._fbKey === fbKey) || (itemId && x.id === itemId)) || null;
+        if (!targetEntry) return;
 
-        // Remove locally immediately
+        const targetUid = String(targetEntry.uid || "").trim();
+        const targetName = String(targetEntry.userName || "عضو").trim();
+        const deltaPts = Number(targetEntry.delta) || 0;
+        const deltaMins = Number(targetEntry.minutesDelta) || 0;
+        const reason = String(targetEntry.reason || "إنجاز محذوف").trim();
+
+        // 1) Remove from roomPointsLogs locally immediately
         roomPointsLogs = roomPointsLogs.filter((x) => {
           if (fbKey && x._fbKey === fbKey) return false;
           if (itemId && x.id === itemId) return false;
@@ -6022,9 +6029,19 @@
         try {
           localStorage.setItem(POINTS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomPointsLogs));
         } catch (_) {}
-        renderRoomPointsLog();
 
-        // Remove from Firebase points_log
+        // 2) Remove from roomDeductionsLogs locally if present
+        roomDeductionsLogs = roomDeductionsLogs.filter((x) => {
+          if (itemId && x.id === itemId) return false;
+          return true;
+        });
+        try {
+          localStorage.setItem(DEDUCTIONS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomDeductionsLogs));
+        } catch (_) {}
+        renderRoomPointsLog();
+        renderRoomDeductionsLog();
+
+        // 3) Remove from Firebase points_log
         if (fbKey) {
           if (dbPointsLogRef) {
             dbPointsLogRef.child(fbKey).remove().catch(() => {});
@@ -6043,56 +6060,101 @@
           });
         }
 
-        // حذف العنصر أيضاً من سجل الخصومات إن كان موجوداً به
-        if (targetEntry) {
-          roomDeductionsLogs = roomDeductionsLogs.filter((x) => x.id !== targetEntry.id);
-          try {
-            localStorage.setItem(DEDUCTIONS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomDeductionsLogs));
-          } catch (_) {}
-          renderRoomDeductionsLog();
-          if (dbDeductionsLogRef) {
-            dbDeductionsLogRef.once("value", (snap) => {
-              const val = snap.val();
-              if (!val || typeof val !== "object") return;
-              for (const [k, v] of Object.entries(val)) {
-                if (v && v.id === targetEntry.id) {
-                  dbDeductionsLogRef.child(k).remove().catch(() => {});
-                }
+        // 4) Remove matching entry from Firebase deductions_log
+        if (itemId && dbDeductionsLogRef) {
+          dbDeductionsLogRef.once("value", (snap) => {
+            const val = snap.val();
+            if (!val || typeof val !== "object") return;
+            for (const [k, v] of Object.entries(val)) {
+              if (v && v.id === itemId) {
+                dbDeductionsLogRef.child(k).remove().catch(() => {});
               }
-            });
-          }
+            }
+          });
+        }
 
-          // إرسال أمر حذف شامل للشخص صاحب العنصر ليُحذف من كل سجلاته (الإنجازات + النقاط + المحاضرات) ويُخصم أثره
-          const targetUid = String(targetEntry.uid || "").trim();
-          const cmdId = "adm_del_log_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
-          const delCmd = {
+        // 5) Deduct points/minutes and delete the achievement from the target user's personal records everywhere
+        if (targetUid) {
+          const cmdId = "adm_del_pl_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+          const cmdPayload = {
             cmdId,
-            action: "delete_log_entry",
-            targetEntryId: targetEntry.id || itemId || "",
-            targetReason: String(targetEntry.reason || ""),
-            targetDelta: Number(targetEntry.delta) || 0,
-            targetMinutesDelta: Number(targetEntry.minutesDelta) || 0,
-            targetTimeStr: String(targetEntry.timeStr || ""),
+            action: "delete_log_item",
+            itemId,
+            reason,
+            deltaPoints: deltaPts > 0 ? deltaPts : 0,
+            deltaMinutes: deltaMins > 0 ? deltaMins : 0,
             skipRemoteLog: true,
             issuedBy: myUid,
             issuedAt: Date.now()
           };
 
           if (targetUid === myUid) {
-            applyIncomingAdminCommand(delCmd);
-          } else if (targetUid) {
+            applyIncomingAdminCommand(cmdPayload);
+          } else {
+            // Update target member record in room leaderboard immediately
+            const targetMember = remoteMembers[targetUid] || null;
+            if (targetMember && (deltaPts > 0 || deltaMins > 0)) {
+              const prevPts = Number(targetMember.points) || 0;
+              const prevMins = Number(targetMember.weeklyMinutes) || 0;
+              const prevTodayMins = Number(targetMember.todayMinutes) || 0;
+              const nextPts = Math.max(0, Math.round((prevPts - (deltaPts > 0 ? deltaPts : 0)) * 100) / 100);
+              const nextMins = Math.max(0, prevMins - (deltaMins > 0 ? deltaMins : 0));
+              const nextTodayMins = Math.max(0, prevTodayMins - (deltaMins > 0 ? deltaMins : 0));
+              const nextVer = (Number(targetMember.adminAdjustVersion) || 0) + 1;
+              const updatedRec = {
+                ...targetMember,
+                points: nextPts,
+                weeklyMinutes: nextMins,
+                weeklyHours: Number((nextMins / 60).toFixed(2)),
+                todayMinutes: nextTodayMins,
+                adminAdjustVersion: nextVer,
+                updatedAt: Date.now()
+              };
+              remoteMembers[targetUid] = updatedRec;
+              try {
+                localStorage.setItem(ROOM_FALLBACK_PREFIX + currentRoom, JSON.stringify(remoteMembers));
+              } catch (_) {}
+              renderLeaderboardAndHonor();
+
+              if (dbMembersRef) {
+                dbMembersRef.child(targetUid).update({
+                  points: nextPts,
+                  weeklyMinutes: nextMins,
+                  weeklyHours: updatedRec.weeklyHours,
+                  todayMinutes: nextTodayMins,
+                  adminAdjustVersion: nextVer,
+                  updatedAt: updatedRec.updatedAt
+                }).catch(() => {});
+              } else {
+                fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/members/${encodeURIComponent(targetUid)}`), {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    points: nextPts,
+                    weeklyMinutes: nextMins,
+                    weeklyHours: updatedRec.weeklyHours,
+                    todayMinutes: nextTodayMins,
+                    adminAdjustVersion: nextVer,
+                    updatedAt: updatedRec.updatedAt
+                  })
+                }).catch(() => {});
+              }
+            }
+
+            // Send admin command so the target user's device deletes it from their local logs and deducts points/XP/minutes
             if (dbRoomRef && typeof dbRoomRef.child === "function") {
-              dbRoomRef.child("admin_adjustments").child(targetUid).set(delCmd).catch(() => {});
+              dbRoomRef.child("admin_adjustments").child(targetUid).set(cmdPayload).catch(() => {});
             } else {
               fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/admin_adjustments/${encodeURIComponent(targetUid)}`), {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(delCmd)
+                body: JSON.stringify(cmdPayload)
               }).catch(() => {});
             }
           }
         }
-        showToast("🗑️ تم حذف العنصر من السجل الشفاف ومن كل سجلات العضو");
+
+        showToast(`🗑️ تم حذف الإنجاز من السجل الشفاف ومن عند ${targetName} مع خصم النقاط والساعات المرتبطة به`);
       });
 
       const roomPointsSearchInput = document.getElementById("roomPointsSearchInput");
@@ -6804,75 +6866,6 @@
           return;
         }
 
-        if (cmd.action === "delete_log_entry") {
-          const tReason = String(cmd.targetReason || "").trim();
-          const tDelta = Number(cmd.targetDelta) || 0;
-          const tMins = Number(cmd.targetMinutesDelta) || 0;
-          const tTime = String(cmd.targetTimeStr || "").trim();
-
-          // البحث في جميع سجلات العضو وحذف العنصر المطابق تماماً من كل مكان
-          const matchItem = (item, textField) => {
-            if (!item || typeof item !== "object") return false;
-            const txt = String(item[textField] || "").trim();
-            const sameReason = tReason && (txt === tReason || txt.includes(tReason) || tReason.includes(txt));
-            const sameTime = !tTime || !item.timeStr || item.timeStr === tTime;
-            return sameReason && sameTime;
-          };
-
-          const achMatch = (state.achievements || []).find((a) => matchItem(a, "title"));
-          const ptsMatch = (state.earnedPointsLog || []).find((p) => matchItem(p, "reason"));
-          const lecMatch = (state.lecturesAchievementsLog || []).find((l) => matchItem(l, "title"));
-          const matchedGroupId = achMatch?.groupId || ptsMatch?.groupId || lecMatch?.groupId || null;
-
-          let removedSomething = false;
-          if (matchedGroupId) {
-            state.achievements = (state.achievements || []).filter((a) => a.groupId !== matchedGroupId);
-            state.earnedPointsLog = (state.earnedPointsLog || []).filter((p) => p.groupId !== matchedGroupId);
-            state.lecturesAchievementsLog = (state.lecturesAchievementsLog || []).filter((l) => l.groupId !== matchedGroupId);
-            removedSomething = true;
-          }
-          if (achMatch) {
-            state.achievements = (state.achievements || []).filter((a) => a.id !== achMatch.id);
-            removedSomething = true;
-          }
-          if (ptsMatch) {
-            state.earnedPointsLog = (state.earnedPointsLog || []).filter((p) => p.id !== ptsMatch.id);
-            removedSomething = true;
-          }
-          if (lecMatch) {
-            state.lecturesAchievementsLog = (state.lecturesAchievementsLog || []).filter((l) => l.id !== lecMatch.id);
-            removedSomething = true;
-          }
-
-          // خصم النقاط والساعات المرتبطة بالعنصر المحذوف إن كانت موجبة
-          if (tDelta > 0) addPointsSafely(-tDelta);
-          if (tMins > 0) deductStudyMinutesSafely(tMins, todayISO());
-          const xpToRemove = tMins > 0 ? (Math.round((tMins / 60) * 100) || 15) : (tDelta > 0 ? tDelta : 0);
-          if (xpToRemove > 0) addXpSafely(-xpToRemove);
-
-          // تحديث الكاش المحلي للسجل الشفاف وسجل الخصومات عند العضو أيضاً
-          const tEntryId = String(cmd.targetEntryId || "");
-          if (tEntryId) {
-            roomPointsLogs = roomPointsLogs.filter((x) => x.id !== tEntryId);
-            roomDeductionsLogs = roomDeductionsLogs.filter((x) => x.id !== tEntryId);
-            try {
-              localStorage.setItem(POINTS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomPointsLogs));
-              localStorage.setItem(DEDUCTIONS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomDeductionsLogs));
-            } catch (_) {}
-          }
-
-          state.adminAdjustVersion = (Number(state.adminAdjustVersion) || 0) + 1;
-          saveAndSync(true);
-
-          if (dbRoomRef && typeof dbRoomRef.child === "function") {
-            dbRoomRef.child("admin_adjustments").child(myUid).remove().catch(() => {});
-          } else {
-            fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/admin_adjustments/${encodeURIComponent(myUid)}`), { method: "DELETE" }).catch(() => {});
-          }
-          showToast(removedSomething ? "🗑️ حذف المشرف عنصراً من السجل الشفاف ومن كل سجلاتك" : "🗑️ تم تحديث السجل بعد حذف المشرف لأحد العناصر");
-          return;
-        }
-
         const oldPts = Number(state.points) || 0;
         const dPts = Math.abs(Number(cmd.deltaPoints) || 0);
         const dMins = Math.abs(Number(cmd.deltaMinutes) || 0);
@@ -6910,6 +6903,53 @@
             publishPointsChange(-dPts, reason, state.points, -dMins);
           }
           showToast(`⚠️ تم خصم (${dPts} نقطة • ${dMins} دقيقة) بواسطة المشرف`);
+        } else if (cmd.action === "delete_log_item") {
+          const targetItemId = String(cmd.itemId || "").trim();
+          const targetReason = String(cmd.reason || "").trim().toLowerCase();
+
+          // Remove matching item from personal achievements, earnedPointsLog, and lecturesAchievementsLog
+          const matchReason = (txt) => {
+            const t = String(txt || "").trim().toLowerCase();
+            if (!targetReason || !t) return false;
+            return t === targetReason || t.includes(targetReason) || targetReason.includes(t);
+          };
+
+          const achToDel = (state.achievements || []).find((a) => matchReason(a.title));
+          const ptsToDel = (state.earnedPointsLog || []).find((p) => matchReason(p.reason));
+          const lecToDel = (state.lecturesAchievementsLog || []).find((l) => matchReason(l.title));
+
+          const resolvedGroupId = achToDel?.groupId || ptsToDel?.groupId || lecToDel?.groupId || null;
+
+          if (resolvedGroupId) {
+            state.achievements = (state.achievements || []).filter((a) => a.groupId !== resolvedGroupId);
+            state.earnedPointsLog = (state.earnedPointsLog || []).filter((p) => p.groupId !== resolvedGroupId);
+            state.lecturesAchievementsLog = (state.lecturesAchievementsLog || []).filter((l) => l.groupId !== resolvedGroupId);
+          } else {
+            if (achToDel) state.achievements = (state.achievements || []).filter((a) => a.id !== achToDel.id);
+            if (ptsToDel) state.earnedPointsLog = (state.earnedPointsLog || []).filter((p) => p.id !== ptsToDel.id);
+            if (lecToDel) state.lecturesAchievementsLog = (state.lecturesAchievementsLog || []).filter((l) => l.id !== lecToDel.id);
+          }
+
+          // Remove from local roomPointsLogs and roomDeductionsLogs
+          if (targetItemId) {
+            roomPointsLogs = roomPointsLogs.filter((x) => x.id !== targetItemId);
+            roomDeductionsLogs = roomDeductionsLogs.filter((x) => x.id !== targetItemId);
+            try {
+              localStorage.setItem(POINTS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomPointsLogs));
+              localStorage.setItem(DEDUCTIONS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomDeductionsLogs));
+            } catch (_) {}
+          }
+
+          // Deduct points, minutes, and XP
+          const ptsToSub = dPts > 0 ? dPts : Number(achToDel?.points || ptsToDel?.points || lecToDel?.points || 0);
+          const minsToSub = dMins > 0 ? dMins : Number(achToDel?.minutes || ptsToDel?.minutes || lecToDel?.minutes || 0);
+          const xpToSub = Number(achToDel?.xp || ptsToDel?.xp || lecToDel?.xp || (minsToSub > 0 ? (Math.round((minsToSub / 60) * 100) || 15) : ptsToSub));
+
+          if (ptsToSub > 0) addPointsSafely(-ptsToSub);
+          if (minsToSub > 0) deductStudyMinutesSafely(minsToSub, achToDel?.dateISO || ptsToDel?.dateISO || lecToDel?.dateISO || todayISO());
+          if (xpToSub > 0) addXpSafely(-xpToSub);
+
+          showToast(`🗑️ قام المشرف بحذف إنجاز (${cmd.reason || ""}) وخصم نقاطه وساعاته من سجلك بالكامل`);
         }
 
         saveAndSync(true);

@@ -6010,6 +6010,9 @@
         const fbKey = btn.dataset.delRoomPtKey || "";
         const itemId = btn.dataset.delRoomPtId || "";
 
+        // حفظ بيانات العنصر قبل حذفه لإرساله لأمر الحذف عند الشخص نفسه
+        const targetEntry = roomPointsLogs.find((x) => (fbKey && x._fbKey === fbKey) || (itemId && x.id === itemId)) || null;
+
         // Remove locally immediately
         roomPointsLogs = roomPointsLogs.filter((x) => {
           if (fbKey && x._fbKey === fbKey) return false;
@@ -6021,7 +6024,7 @@
         } catch (_) {}
         renderRoomPointsLog();
 
-        // Remove from Firebase
+        // Remove from Firebase points_log
         if (fbKey) {
           if (dbPointsLogRef) {
             dbPointsLogRef.child(fbKey).remove().catch(() => {});
@@ -6039,7 +6042,57 @@
             }
           });
         }
-        showToast("🗑️ تم حذف الإنجاز من السجل الشفاف");
+
+        // حذف العنصر أيضاً من سجل الخصومات إن كان موجوداً به
+        if (targetEntry) {
+          roomDeductionsLogs = roomDeductionsLogs.filter((x) => x.id !== targetEntry.id);
+          try {
+            localStorage.setItem(DEDUCTIONS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomDeductionsLogs));
+          } catch (_) {}
+          renderRoomDeductionsLog();
+          if (dbDeductionsLogRef) {
+            dbDeductionsLogRef.once("value", (snap) => {
+              const val = snap.val();
+              if (!val || typeof val !== "object") return;
+              for (const [k, v] of Object.entries(val)) {
+                if (v && v.id === targetEntry.id) {
+                  dbDeductionsLogRef.child(k).remove().catch(() => {});
+                }
+              }
+            });
+          }
+
+          // إرسال أمر حذف شامل للشخص صاحب العنصر ليُحذف من كل سجلاته (الإنجازات + النقاط + المحاضرات) ويُخصم أثره
+          const targetUid = String(targetEntry.uid || "").trim();
+          const cmdId = "adm_del_log_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+          const delCmd = {
+            cmdId,
+            action: "delete_log_entry",
+            targetEntryId: targetEntry.id || itemId || "",
+            targetReason: String(targetEntry.reason || ""),
+            targetDelta: Number(targetEntry.delta) || 0,
+            targetMinutesDelta: Number(targetEntry.minutesDelta) || 0,
+            targetTimeStr: String(targetEntry.timeStr || ""),
+            skipRemoteLog: true,
+            issuedBy: myUid,
+            issuedAt: Date.now()
+          };
+
+          if (targetUid === myUid) {
+            applyIncomingAdminCommand(delCmd);
+          } else if (targetUid) {
+            if (dbRoomRef && typeof dbRoomRef.child === "function") {
+              dbRoomRef.child("admin_adjustments").child(targetUid).set(delCmd).catch(() => {});
+            } else {
+              fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/admin_adjustments/${encodeURIComponent(targetUid)}`), {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(delCmd)
+              }).catch(() => {});
+            }
+          }
+        }
+        showToast("🗑️ تم حذف العنصر من السجل الشفاف ومن كل سجلات العضو");
       });
 
       const roomPointsSearchInput = document.getElementById("roomPointsSearchInput");
@@ -6748,6 +6801,75 @@
           const reason = String(cmd.reason || "تصفير أسبوعي شامل من المشرف لجميع الأعضاء");
           performWeeklyReset(false, reason);
           showToast("🌐 نفّذ المشرف تصفير أسبوعي شامل للغرفة — تم حفظ أسبوعك وتصفير العدادات مع بقاء الاستريك");
+          return;
+        }
+
+        if (cmd.action === "delete_log_entry") {
+          const tReason = String(cmd.targetReason || "").trim();
+          const tDelta = Number(cmd.targetDelta) || 0;
+          const tMins = Number(cmd.targetMinutesDelta) || 0;
+          const tTime = String(cmd.targetTimeStr || "").trim();
+
+          // البحث في جميع سجلات العضو وحذف العنصر المطابق تماماً من كل مكان
+          const matchItem = (item, textField) => {
+            if (!item || typeof item !== "object") return false;
+            const txt = String(item[textField] || "").trim();
+            const sameReason = tReason && (txt === tReason || txt.includes(tReason) || tReason.includes(txt));
+            const sameTime = !tTime || !item.timeStr || item.timeStr === tTime;
+            return sameReason && sameTime;
+          };
+
+          const achMatch = (state.achievements || []).find((a) => matchItem(a, "title"));
+          const ptsMatch = (state.earnedPointsLog || []).find((p) => matchItem(p, "reason"));
+          const lecMatch = (state.lecturesAchievementsLog || []).find((l) => matchItem(l, "title"));
+          const matchedGroupId = achMatch?.groupId || ptsMatch?.groupId || lecMatch?.groupId || null;
+
+          let removedSomething = false;
+          if (matchedGroupId) {
+            state.achievements = (state.achievements || []).filter((a) => a.groupId !== matchedGroupId);
+            state.earnedPointsLog = (state.earnedPointsLog || []).filter((p) => p.groupId !== matchedGroupId);
+            state.lecturesAchievementsLog = (state.lecturesAchievementsLog || []).filter((l) => l.groupId !== matchedGroupId);
+            removedSomething = true;
+          }
+          if (achMatch) {
+            state.achievements = (state.achievements || []).filter((a) => a.id !== achMatch.id);
+            removedSomething = true;
+          }
+          if (ptsMatch) {
+            state.earnedPointsLog = (state.earnedPointsLog || []).filter((p) => p.id !== ptsMatch.id);
+            removedSomething = true;
+          }
+          if (lecMatch) {
+            state.lecturesAchievementsLog = (state.lecturesAchievementsLog || []).filter((l) => l.id !== lecMatch.id);
+            removedSomething = true;
+          }
+
+          // خصم النقاط والساعات المرتبطة بالعنصر المحذوف إن كانت موجبة
+          if (tDelta > 0) addPointsSafely(-tDelta);
+          if (tMins > 0) deductStudyMinutesSafely(tMins, todayISO());
+          const xpToRemove = tMins > 0 ? (Math.round((tMins / 60) * 100) || 15) : (tDelta > 0 ? tDelta : 0);
+          if (xpToRemove > 0) addXpSafely(-xpToRemove);
+
+          // تحديث الكاش المحلي للسجل الشفاف وسجل الخصومات عند العضو أيضاً
+          const tEntryId = String(cmd.targetEntryId || "");
+          if (tEntryId) {
+            roomPointsLogs = roomPointsLogs.filter((x) => x.id !== tEntryId);
+            roomDeductionsLogs = roomDeductionsLogs.filter((x) => x.id !== tEntryId);
+            try {
+              localStorage.setItem(POINTS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomPointsLogs));
+              localStorage.setItem(DEDUCTIONS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomDeductionsLogs));
+            } catch (_) {}
+          }
+
+          state.adminAdjustVersion = (Number(state.adminAdjustVersion) || 0) + 1;
+          saveAndSync(true);
+
+          if (dbRoomRef && typeof dbRoomRef.child === "function") {
+            dbRoomRef.child("admin_adjustments").child(myUid).remove().catch(() => {});
+          } else {
+            fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/admin_adjustments/${encodeURIComponent(myUid)}`), { method: "DELETE" }).catch(() => {});
+          }
+          showToast(removedSomething ? "🗑️ حذف المشرف عنصراً من السجل الشفاف ومن كل سجلاتك" : "🗑️ تم تحديث السجل بعد حذف المشرف لأحد العناصر");
           return;
         }
 

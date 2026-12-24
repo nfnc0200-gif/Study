@@ -2814,7 +2814,7 @@
           ts: Date.now()
         };
 
-        roomPointsLogs = [entry, ...roomPointsLogs].slice(0, 40);
+        roomPointsLogs = [entry, ...roomPointsLogs];
         try {
           localStorage.setItem(POINTS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomPointsLogs));
         } catch (_) {}
@@ -2824,7 +2824,7 @@
         renderRoomPointsLog();
 
         if (dbPointsLogRef) {
-          dbPointsLogRef.push(entry).then(() => pruneOldRtdbList(dbPointsLogRef, MAX_RTDB_POINTS_LOG_ITEMS)).catch(setFirebaseWriteErrorBadge);
+          dbPointsLogRef.push(entry).catch(setFirebaseWriteErrorBadge);
         } else {
           fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/points_log`), {
             method: "POST",
@@ -3703,9 +3703,11 @@
             }
 
             if (roomData.points_log && typeof roomData.points_log === "object") {
-              const ptsArr = Object.values(roomData.points_log).filter((x) => x && typeof x.delta === "number");
+              const ptsArr = Object.entries(roomData.points_log)
+                .filter(([, x]) => x && typeof x.delta === "number")
+                .map(([fbKey, x]) => ({ ...x, _fbKey: fbKey }));
               ptsArr.sort((a, b) => (b.ts || 0) - (a.ts || 0));
-              roomPointsLogs = ptsArr.slice(0, 40);
+              roomPointsLogs = ptsArr;
               try {
                 localStorage.setItem(POINTS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomPointsLogs));
               } catch (_) {}
@@ -4120,18 +4122,18 @@
               (err) => setFirebaseWriteErrorBadge(err)
             );
 
-            dbPointsLogRef.limitToLast(40).on(
+            dbPointsLogRef.on(
               "value",
               (snap) => {
                 const val = snap.val();
                 const arr = [];
                 if (val && typeof val === "object") {
-                  for (const item of Object.values(val)) {
-                    if (item && typeof item.delta === "number") arr.push(item);
+                  for (const [fbKey, item] of Object.entries(val)) {
+                    if (item && typeof item.delta === "number") arr.push({ ...item, _fbKey: fbKey });
                   }
                 }
                 arr.sort((a, b) => (b.ts || 0) - (a.ts || 0));
-                roomPointsLogs = arr.slice(0, 40);
+                roomPointsLogs = arr;
                 try {
                   localStorage.setItem(POINTS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomPointsLogs));
                 } catch (_) {}
@@ -5970,7 +5972,8 @@
           return;
         }
 
-        el.innerHTML = filtered.slice(0, 40)
+        const isAdmin = isAuthorizedChallengeHost();
+        el.innerHTML = filtered
           .map((item) => {
             const dPts = Number(item.delta) || 0;
             const dMins = Number(item.minutesDelta) || 0;
@@ -5978,6 +5981,8 @@
             const hrsText = Number(item.totalWeekHours || 0).toFixed(1);
             const deltaPtsLabel = dPts !== 0 ? `${dPts > 0 ? "+" : ""}${dPts} ن` : "";
             const deltaMinsLabel = dMins !== 0 ? `${dMins > 0 ? "+" : ""}${dMins} د` : "";
+            const fbKey = item._fbKey ? String(item._fbKey) : "";
+            const itemId = item.id ? String(item.id) : "";
             return `
               <div class="points-log-row">
                 <div style="flex:1;min-width:140px;">
@@ -5987,12 +5992,55 @@
                 <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
                   ${deltaPtsLabel ? `<span class="pill ${isPlus ? "ok" : "danger"}">${deltaPtsLabel}</span>` : ""}
                   ${deltaMinsLabel ? `<span class="pill ${isPlus ? "ok" : "danger"}">${deltaMinsLabel}</span>` : ""}
+                  ${isAdmin ? `<button type="button" class="btn btn-sm btn-danger" data-del-room-pt-key="${escapeHtml(fbKey)}" data-del-room-pt-id="${escapeHtml(itemId)}" title="حذف هذا السجل (للمشرف فقط)">✕</button>` : ""}
                 </div>
               </div>
             `;
           })
           .join("");
       }
+
+      document.getElementById("roomPointsLogList")?.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-del-room-pt-id]");
+        if (!btn) return;
+        if (!isAuthorizedChallengeHost()) {
+          showToast("⛔ هذا الزر مخصص للمشرف فقط");
+          return;
+        }
+        const fbKey = btn.dataset.delRoomPtKey || "";
+        const itemId = btn.dataset.delRoomPtId || "";
+
+        // Remove locally immediately
+        roomPointsLogs = roomPointsLogs.filter((x) => {
+          if (fbKey && x._fbKey === fbKey) return false;
+          if (itemId && x.id === itemId) return false;
+          return true;
+        });
+        try {
+          localStorage.setItem(POINTS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomPointsLogs));
+        } catch (_) {}
+        renderRoomPointsLog();
+
+        // Remove from Firebase
+        if (fbKey) {
+          if (dbPointsLogRef) {
+            dbPointsLogRef.child(fbKey).remove().catch(() => {});
+          } else {
+            fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/points_log/${encodeURIComponent(fbKey)}`), { method: "DELETE" }).catch(() => {});
+          }
+        } else if (itemId && dbPointsLogRef) {
+          dbPointsLogRef.once("value", (snap) => {
+            const val = snap.val();
+            if (!val || typeof val !== "object") return;
+            for (const [k, v] of Object.entries(val)) {
+              if (v && v.id === itemId) {
+                dbPointsLogRef.child(k).remove().catch(() => {});
+              }
+            }
+          });
+        }
+        showToast("🗑️ تم حذف الإنجاز من السجل الشفاف");
+      });
 
       const roomPointsSearchInput = document.getElementById("roomPointsSearchInput");
       const roomPointsSearchBtn = document.getElementById("roomPointsSearchBtn");
@@ -6915,7 +6963,7 @@
             timeStr: new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" }),
             ts: Date.now()
           };
-          roomPointsLogs = [logEntry, ...roomPointsLogs].slice(0, 40);
+          roomPointsLogs = [logEntry, ...roomPointsLogs];
           if (isDeductionEntry(logEntry)) syncDeductionToRoom(logEntry);
           renderRoomPointsLog();
 

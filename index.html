@@ -8313,6 +8313,7 @@
           recipient: "koko",
           uid: myUid,
           studentName: state.profile.name,
+          userName: state.profile.name,
           taskId: task.id,
           taskTitle: task.title,
           imageDataUrl: pendingProofDataUrl,
@@ -8329,20 +8330,30 @@
         myProofReviews[proofId] = { ...proofPayload, imageDataUrl: "", seenBySender: false };
         saveMyProofReviewsCache();
 
-        const kokoPath = `study_rooms/${currentRoom}/admin_proofs/koko`;
+        const proofsPath = `study_rooms/${encodeURIComponent(currentRoom)}/task_proofs`;
         if (dbRoomRef && typeof dbRoomRef.child === "function") {
-          const newRef = dbRoomRef.child("admin_proofs").child("koko").push();
+          const newRef = dbRoomRef.child("task_proofs").push();
           proofPayload._fbKey = newRef.key;
           myProofReviews[newRef.key] = { ...proofPayload, imageDataUrl: "", seenBySender: false };
           delete myProofReviews[proofId];
           saveMyProofReviewsCache();
-          newRef.set(proofPayload).catch(() => {});
+          newRef.set(proofPayload).then(() => {
+            showToast("✅ تم إرسال الصورة لكوكو — في انتظار موافقته أو رفضه");
+          }).catch((err) => {
+            setFirebaseWriteErrorBadge(err);
+            showToast("⚠️ تعذر إرسال الصورة لـ Firebase — تحقق من الصلاحيات");
+          });
         } else {
-          fetch(buildRestUrl(`${kokoPath}`), {
+          fetch(buildRestUrl(proofsPath), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(proofPayload)
-          }).catch(() => {});
+          }).then((resp) => {
+            if (!resp.ok) throw new Error("HTTP " + resp.status);
+            showToast("✅ تم إرسال الصورة لكوكو — في انتظار موافقته أو رفضه");
+          }).catch(() => {
+            showToast("⚠️ تعذر إرسال الصورة عبر الشبكة");
+          });
         }
 
         closeTaskProofModal();
@@ -8413,13 +8424,12 @@
         const cleanPayload = { ...updatedItem };
         delete cleanPayload._fbKey;
 
-        const targetRef = dbRoomRef
-          ? dbRoomRef.child("task_proofs").child(fbKey)
-          : null;
+        const subPath = item._source === "legacy" ? `admin_proofs/koko/${fbKey}` : `task_proofs/${fbKey}`;
+        const targetRef = dbRoomRef ? dbRoomRef.child(subPath) : null;
         if (targetRef) {
           targetRef.set(cleanPayload).catch(() => {});
         } else {
-          fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/task_proofs/${encodeURIComponent(fbKey)}`), {
+          fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/${subPath}`), {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(cleanPayload)
@@ -8457,7 +8467,7 @@
           return `
             <div class="koko-proof-card">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <div><strong>${escapeHtml(p.userName || "طالب")}</strong> — ${escapeHtml(p.taskTitle || "")}</div>
+                <div><strong>${escapeHtml(p.studentName || p.userName || "طالب")}</strong> — ${escapeHtml(p.taskTitle || "")}</div>
                 ${stBadge}
               </div>
               <div class="log-meta">${escapeHtml(p.timeStr || "")}</div>
@@ -8506,19 +8516,29 @@
       function attachKokoProofsListener() {
         if (!dbRoomRef || typeof dbRoomRef.child !== "function") return;
         const proofsRef = dbRoomRef.child("task_proofs");
-        proofsRef.off();
-        proofsRef.limitToLast(40).on("value", (snap) => {
-          const val = snap.val();
-          const arr = [];
-          if (val && typeof val === "object") {
-            for (const [k, item] of Object.entries(val)) {
-              if (item && typeof item === "object") {
-                const entry = { ...item, _fbKey: k };
-                arr.push(entry);
-                if (entry.uid === myUid && (entry.status === "approved" || entry.status === "rejected")) {
-                  applyProofDecisionToSender(entry);
-                }
+        const legacyRef = dbRoomRef.child("admin_proofs").child("koko");
+        let mainMap = {};
+        let legacyMap = {};
+
+        const rebuildProofs = () => {
+          const merged = new Map();
+          for (const [k, item] of Object.entries(mainMap)) {
+            if (item && typeof item === "object") {
+              merged.set(item.id || k, { ...item, _fbKey: k, _source: "main" });
+            }
+          }
+          for (const [k, item] of Object.entries(legacyMap)) {
+            if (item && typeof item === "object") {
+              const idKey = item.id || k;
+              if (!merged.has(idKey)) {
+                merged.set(idKey, { ...item, _fbKey: k, _source: "legacy" });
               }
+            }
+          }
+          const arr = Array.from(merged.values());
+          for (const entry of arr) {
+            if (entry.uid === myUid && (entry.status === "approved" || entry.status === "rejected")) {
+              applyProofDecisionToSender(entry);
             }
           }
           arr.sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
@@ -8526,6 +8546,20 @@
           renderKokoTaskProofs();
           renderTasksAndSpacedReviews();
           renderPendingProofWaitBox();
+        };
+
+        proofsRef.off();
+        proofsRef.limitToLast(40).on("value", (snap) => {
+          const val = snap.val();
+          mainMap = (val && typeof val === "object") ? val : {};
+          rebuildProofs();
+        }, () => {});
+
+        legacyRef.off();
+        legacyRef.limitToLast(20).on("value", (snap) => {
+          const val = snap.val();
+          legacyMap = (val && typeof val === "object") ? val : {};
+          rebuildProofs();
         }, () => {});
       }
 

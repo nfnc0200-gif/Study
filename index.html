@@ -1581,7 +1581,10 @@
           <div class="points-feed-box">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
               <strong style="color:var(--accent);font-size:0.86rem;">🧾 سجل النقاط والساعات الشفاف للغرفة (الاسم + النقط + الساعات + السبب)</strong>
-              <span class="pill">60 د = 50 ن</span>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <button id="clearTransparentLogKokoBtn" type="button" class="btn btn-sm btn-danger" style="display:none;" title="مسح السجل الشفاف من عند الكل (للمشرف koko فقط)">🗑️ مسح السجل الشفاف (كوكو)</button>
+                <span class="pill">60 د = 50 ن</span>
+              </div>
             </div>
             <div class="form-row" style="margin-top:8px;margin-bottom:4px;">
               <input id="roomPointsSearchInput" class="input" type="text" placeholder="ابحث بالاسم لعرض كل ما فعله..." aria-label="البحث بالاسم في السجل الشفاف" />
@@ -1731,6 +1734,18 @@
       <textarea id="kokoRejectReasonInput" class="input" rows="3" maxlength="200" placeholder="مثلاً: الصورة غير واضحة أو المهمة لم تكتمل..." required></textarea>
       <button type="submit" class="btn btn-danger">✕ تأكيد الرفض وإرسال السبب</button>
     </form>
+  </div>
+
+  
+  <!-- نافذة تكبير صورة الإثبات -->
+  <div id="proofLightboxModal" class="proof-modal-backdrop" role="dialog" aria-modal="true" aria-label="تكبير صورة الإثبات" style="z-index:350;">
+    <div class="proof-modal-card" style="max-width:860px;padding:14px;">
+      <div class="card-title-row" style="margin-bottom:0;">
+        <strong id="proofLightboxTitle" style="color:var(--accent);">🔍 معاينة صورة الإثبات</strong>
+        <button type="button" id="closeProofLightboxBtn" class="btn btn-sm btn-danger">إغلاق ✕</button>
+      </div>
+      <img id="proofLightboxImg" src="" alt="صورة الإثبات مكبرة" style="width:100%;max-height:78vh;object-fit:contain;border-radius:12px;background:#020617;" />
+    </div>
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -3395,8 +3410,8 @@
       /* =====================================================================
          9. الاتصال بـ Firebase Realtime Database والمزامنة المستمرة
          ===================================================================== */
-      const RELIABLE_ONLINE_TTL_MS = 75 * 1000;
-      const PRESENCE_HEARTBEAT_MS = 20 * 1000;
+      const RELIABLE_ONLINE_TTL_MS = 180 * 1000;
+      const PRESENCE_HEARTBEAT_MS = 55 * 1000;
       function isMemberCurrentlyOnline(m) {
         if (!m || !m.uid) return false;
         if (m.uid === myUid) return !isPageClosing;
@@ -4347,7 +4362,7 @@
             }
             renderLeaderboardAndHonor();
           }
-        }, 15000);
+        }, 45000);
       }
 
       /* =====================================================================
@@ -6054,6 +6069,7 @@
         if (!el) return;
 
         const isAdmin = isAuthorizedChallengeHost();
+        syncKokoTransparentClearBtn();
         if (clearBtn) {
           clearBtn.style.display = isAdmin ? "inline-flex" : "none";
         }
@@ -6111,6 +6127,63 @@
         }
         renderRoomDeductionsLog();
         showToast("تم مسح سجل الخصومات للغرفة");
+      });
+
+      
+      function syncKokoTransparentClearBtn() {
+        const btn = document.getElementById("clearTransparentLogKokoBtn");
+        if (!btn) return;
+        btn.style.display = isAuthorizedChallengeHost() ? "inline-flex" : "none";
+      }
+
+      document.getElementById("clearTransparentLogKokoBtn")?.addEventListener("click", async () => {
+        if (!isAuthorizedChallengeHost()) {
+          showToast("⛔ هذا الزر مخصص لحساب المشرف koko فقط");
+          return;
+        }
+        const ok = window.confirm("هل أنت متأكد من مسح السجل الشفاف بالكامل من عند الكل؟");
+        if (!ok) return;
+        roomPointsLogs = [];
+        try {
+          localStorage.setItem(POINTS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify([]));
+        } catch (_) {}
+        renderRoomPointsLog();
+        if (dbPointsLogRef) {
+          await dbPointsLogRef.remove().catch(() => {});
+        }
+        try {
+          await fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/points_log`), { method: "DELETE" });
+        } catch (_) {}
+        pushRoomEvent("🧹 قام المشرف koko بمسح السجل الشفاف من عند الجميع.", "admin_clear_log");
+        showToast("🧹 تم مسح السجل الشفاف من عند الكل بنجاح");
+      });
+
+      function openProofLightbox(src, titleText = "🔍 معاينة صورة الإثبات") {
+        const modal = document.getElementById("proofLightboxModal");
+        const img = document.getElementById("proofLightboxImg");
+        const title = document.getElementById("proofLightboxTitle");
+        if (!modal || !img || !src) return;
+        img.src = src;
+        if (title) title.textContent = titleText;
+        modal.classList.add("open");
+      }
+
+      document.getElementById("closeProofLightboxBtn")?.addEventListener("click", () => {
+        document.getElementById("proofLightboxModal")?.classList.remove("open");
+      });
+      document.getElementById("proofLightboxModal")?.addEventListener("click", (e) => {
+        if (e.target && e.target.id === "proofLightboxModal") {
+          e.currentTarget.classList.remove("open");
+        }
+      });
+
+      document.addEventListener("click", (e) => {
+        const zoomBtn = e.target.closest("[data-zoom-proof-src]");
+        if (zoomBtn) {
+          const src = decodeURIComponent(zoomBtn.getAttribute("data-zoom-proof-src") || "");
+          const title = zoomBtn.getAttribute("data-zoom-proof-title") || "🔍 معاينة صورة الإثبات";
+          openProofLightbox(src, title);
+        }
       });
 
       function renderRoomPointsLog() {
@@ -8334,45 +8407,29 @@
           ...item,
           status: decision,
           rejectReason: decision === "rejected" ? String(rejectReason || "").trim() : "",
-          decidedBy: "koko",
-          decidedAt: nowTs,
+          decidedBy: state.profile.name || "koko",
           updatedAt: nowTs
         };
-        kokoTaskProofs = kokoTaskProofs.map((x) => (x._fbKey === fbKey ? updatedItem : x));
-        renderKokoTaskProofs();
+        const cleanPayload = { ...updatedItem };
+        delete cleanPayload._fbKey;
 
-        if (dbRoomRef && typeof dbRoomRef.child === "function") {
-          dbRoomRef.child("admin_proofs").child("koko").child(fbKey).update({
-            status: decision,
-            rejectReason: updatedItem.rejectReason,
-            decidedBy: "koko",
-            decidedAt: nowTs,
-            updatedAt: nowTs
+        const targetRef = dbRoomRef
+          ? dbRoomRef.child("task_proofs").child(fbKey)
+          : null;
+        if (targetRef) {
+          targetRef.set(cleanPayload).catch(() => {});
+        } else {
+          fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/task_proofs/${encodeURIComponent(fbKey)}`), {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(cleanPayload)
           }).catch(() => {});
         }
-        showToast(decision === "approved" ? `✓ تمت الموافقة على مهمة ${item.studentName}` : `✕ تم رفض مهمة ${item.studentName} وإرسال السبب`);
+
+        kokoTaskProofs = kokoTaskProofs.map((x) => (x._fbKey === fbKey ? updatedItem : x));
+        renderKokoTaskProofs();
+        showToast(decision === "approved" ? "✅ تمت الموافقة على صورة المهمة" : "✕ تم رفض الصورة وإرسال السبب");
       }
-
-      // أحداث نافذة سبب الرفض عند كوكو
-      const kokoRejectModal = document.getElementById("kokoRejectReasonModal");
-      const kokoRejectForm = document.getElementById("kokoRejectReasonForm");
-      const kokoRejectInput = document.getElementById("kokoRejectReasonInput");
-      const kokoRejectDesc = document.getElementById("kokoRejectDesc");
-
-      document.getElementById("kokoRejectCancelBtn")?.addEventListener("click", () => {
-        pendingRejectProofKey = null;
-        kokoRejectModal?.classList.remove("open");
-      });
-
-      kokoRejectForm?.addEventListener("submit", (e) => {
-        e.preventDefault();
-        const reason = (kokoRejectInput?.value || "").trim();
-        if (!reason || !pendingRejectProofKey) return;
-        const key = pendingRejectProofKey;
-        pendingRejectProofKey = null;
-        kokoRejectModal?.classList.remove("open");
-        decideKokoProof(key, "rejected", reason);
-      });
 
       function renderKokoTaskProofs() {
         const box = document.getElementById("kokoTaskProofsBox");
@@ -8382,108 +8439,90 @@
         const isKoko = isAuthorizedChallengeHost();
         box.style.display = isKoko ? "block" : "none";
         if (!isKoko) return;
-        const pendingCount = kokoTaskProofs.filter((x) => x.status === "pending").length;
-        if (pill) pill.textContent = `${pendingCount} بانتظار • ${kokoTaskProofs.length} إجمالي`;
+
+        if (pill) pill.textContent = `${kokoTaskProofs.length} صورة`;
         if (!kokoTaskProofs.length) {
           list.innerHTML = `<div class="log-meta">لا توجد صور إثبات مهام واردة حتى الآن.</div>`;
           return;
         }
-        list.innerHTML = kokoTaskProofs.slice(0, 25).map((p) => {
-          const st = p.status || "pending";
-          const statusPill = st === "approved"
+
+        list.innerHTML = kokoTaskProofs.map((p) => {
+          const stBadge = p.status === "approved"
             ? `<span class="pill ok">✓ مقبولة</span>`
-            : st === "rejected"
+            : p.status === "rejected"
               ? `<span class="pill danger">✕ مرفوضة</span>`
-              : `<span class="pill warn">⏳ بانتظار قرارك</span>`;
+              : `<span class="pill warn">⏳ بانتظار المراجعة</span>`;
+          const encodedSrc = encodeURIComponent(p.imageDataUrl || "");
+          const safeTitle = escapeHtml(`إثبات: ${p.taskTitle || "مهمة"} — ${p.userName || ""}`);
           return `
-          <div class="koko-proof-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <div>
-                <strong style="color:#fde047;">${escapeHtml(p.studentName || "طالب")}</strong>
-                <span class="log-meta"> • المهمة: <strong>${escapeHtml(p.taskTitle || "")}</strong> • الوقت: ${escapeHtml(p.timeStr || "")}</span>
+            <div class="koko-proof-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div><strong>${escapeHtml(p.userName || "طالب")}</strong> — ${escapeHtml(p.taskTitle || "")}</div>
+                ${stBadge}
               </div>
-              <div style="display:flex;gap:6px;align-items:center;">
-                ${statusPill}
-                <button type="button" class="btn btn-sm btn-danger" data-del-proof-key="${escapeHtml(p._fbKey || "")}">حذف</button>
+              <div class="log-meta">${escapeHtml(p.timeStr || "")}</div>
+              ${p.imageDataUrl ? `<img src="${p.imageDataUrl}" alt="صورة إثبات" loading="lazy" />` : ""}
+              <div class="koko-proof-actions">
+                ${p.imageDataUrl ? `<button type="button" class="btn btn-sm btn-primary" data-zoom-proof-src="${encodedSrc}" data-zoom-proof-title="${safeTitle}">🔍 تكبير الصورة</button>` : ""}
+                <button type="button" class="btn btn-sm btn-good" data-koko-approve="${escapeHtml(p._fbKey || "")}">✓ موافقة</button>
+                <button type="button" class="btn btn-sm btn-danger" data-koko-reject="${escapeHtml(p._fbKey || "")}">✕ رفض مع سبب</button>
               </div>
+              ${p.rejectReason ? `<div class="log-meta" style="color:#fda4af;">سبب الرفض: ${escapeHtml(p.rejectReason)}</div>` : ""}
             </div>
-            ${p.imageDataUrl ? `<img src="${p.imageDataUrl}" alt="صورة إثبات مذاكرة" />` : ""}
-            ${p.rejectReason ? `<div class="log-meta" style="color:#fda4af;">سبب الرفض: ${escapeHtml(p.rejectReason)}</div>` : ""}
-            <div class="koko-proof-actions">
-              <button type="button" class="btn btn-sm btn-good" data-approve-proof-key="${escapeHtml(p._fbKey || "")}">✓ صح (موافقة)</button>
-              <button type="button" class="btn btn-sm btn-danger" data-reject-proof-key="${escapeHtml(p._fbKey || "")}">✕ غلط (رفض + سبب)</button>
-            </div>
-          </div>
-        `;
+          `;
         }).join("");
       }
 
       document.getElementById("kokoTaskProofsList")?.addEventListener("click", (e) => {
-        if (!isAuthorizedChallengeHost()) return;
-        const approveBtn = e.target.closest("[data-approve-proof-key]");
-        if (approveBtn) {
-          decideKokoProof(approveBtn.dataset.approveProofKey, "approved", "");
+        const appBtn = e.target.closest("[data-koko-approve]");
+        if (appBtn) {
+          decideKokoProof(appBtn.dataset.kokoApprove, "approved", "");
           return;
         }
-        const rejectBtn = e.target.closest("[data-reject-proof-key]");
-        if (rejectBtn) {
-          const key = rejectBtn.dataset.rejectProofKey;
-          const item = kokoTaskProofs.find((x) => x._fbKey === key);
-          pendingRejectProofKey = key;
-          if (kokoRejectDesc) {
-            kokoRejectDesc.textContent = `رفض مهمة "${item?.taskTitle || ""}" للطالب ${item?.studentName || ""} — اكتب السبب:`;
-          }
-          if (kokoRejectInput) kokoRejectInput.value = "";
-          kokoRejectModal?.classList.add("open");
-          setTimeout(() => kokoRejectInput?.focus(), 60);
-          return;
+        const rejBtn = e.target.closest("[data-koko-reject]");
+        if (rejBtn) {
+          pendingRejectProofKey = rejBtn.dataset.kokoReject;
+          const modal = document.getElementById("kokoRejectReasonModal");
+          const inp = document.getElementById("kokoRejectReasonInput");
+          if (inp) inp.value = "";
+          if (modal) modal.classList.add("open");
         }
-        const delBtn = e.target.closest("[data-del-proof-key]");
-        if (delBtn) {
-          const fbKey = delBtn.dataset.delProofKey;
-          kokoTaskProofs = kokoTaskProofs.filter((x) => x._fbKey !== fbKey);
-          renderKokoTaskProofs();
-          if (fbKey && dbRoomRef) {
-            dbRoomRef.child("admin_proofs").child("koko").child(fbKey).remove().catch(() => {});
-          }
-        }
+      });
+
+      document.getElementById("kokoRejectCancelBtn")?.addEventListener("click", () => {
+        pendingRejectProofKey = null;
+        document.getElementById("kokoRejectReasonModal")?.classList.remove("open");
+      });
+
+      document.getElementById("kokoRejectReasonForm")?.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const reason = (document.getElementById("kokoRejectReasonInput")?.value || "").trim();
+        const key = pendingRejectProofKey;
+        pendingRejectProofKey = null;
+        document.getElementById("kokoRejectReasonModal")?.classList.remove("open");
+        if (key && reason) decideKokoProof(key, "rejected", reason);
       });
 
       function attachKokoProofsListener() {
         if (!dbRoomRef || typeof dbRoomRef.child !== "function") return;
-        const ref = dbRoomRef.child("admin_proofs").child("koko");
-        ref.off();
-        ref.limitToLast(25).on("value", (snap) => {
+        const proofsRef = dbRoomRef.child("task_proofs");
+        proofsRef.off();
+        proofsRef.limitToLast(40).on("value", (snap) => {
           const val = snap.val();
           const arr = [];
           if (val && typeof val === "object") {
             for (const [k, item] of Object.entries(val)) {
-              if (!item) continue;
-              const rec = { ...item, _fbKey: k };
-              if (item.imageDataUrl) arr.push(rec);
-              if (item.uid === myUid) {
-                myProofReviews[k] = {
-                  id: item.id,
-                  taskId: item.taskId,
-                  taskTitle: item.taskTitle,
-                  uid: item.uid,
-                  status: item.status || "pending",
-                  rejectReason: item.rejectReason || "",
-                  timeStr: item.timeStr || "",
-                  ts: item.ts || Date.now(),
-                  updatedAt: item.updatedAt || Date.now(),
-                  decisionApplied: myProofReviews[k]?.decisionApplied || false,
-                  seenBySender: myProofReviews[k]?.seenBySender || false
-                };
-                if (item.status === "approved" || item.status === "rejected") {
-                  applyProofDecisionToSender(rec);
+              if (item && typeof item === "object") {
+                const entry = { ...item, _fbKey: k };
+                arr.push(entry);
+                if (entry.uid === myUid && (entry.status === "approved" || entry.status === "rejected")) {
+                  applyProofDecisionToSender(entry);
                 }
               }
             }
           }
-          arr.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+          arr.sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
           kokoTaskProofs = arr;
-          saveMyProofReviewsCache();
           renderKokoTaskProofs();
           renderTasksAndSpacedReviews();
           renderPendingProofWaitBox();

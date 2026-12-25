@@ -8476,6 +8476,7 @@
                 ${p.imageDataUrl ? `<button type="button" class="btn btn-sm btn-primary" data-zoom-proof-src="${encodedSrc}" data-zoom-proof-title="${safeTitle}">🔍 تكبير الصورة</button>` : ""}
                 <button type="button" class="btn btn-sm btn-good" data-koko-approve="${escapeHtml(p._fbKey || "")}">✓ موافقة</button>
                 <button type="button" class="btn btn-sm btn-danger" data-koko-reject="${escapeHtml(p._fbKey || "")}">✕ رفض مع سبب</button>
+                <button type="button" class="btn btn-sm btn-danger" data-koko-delete-proof="${escapeHtml(p._fbKey || "")}">🗑️ حذف الصورة</button>
               </div>
               ${p.rejectReason ? `<div class="log-meta" style="color:#fda4af;">سبب الرفض: ${escapeHtml(p.rejectReason)}</div>` : ""}
             </div>
@@ -8496,6 +8497,20 @@
           const inp = document.getElementById("kokoRejectReasonInput");
           if (inp) inp.value = "";
           if (modal) modal.classList.add("open");
+          return;
+        }
+        const delProofBtn = e.target.closest("[data-koko-delete-proof]");
+        if (delProofBtn) {
+          const fbKey = delProofBtn.dataset.kokoDeleteProof;
+          if (!fbKey) return;
+          kokoTaskProofs = kokoTaskProofs.filter((item) => item._fbKey !== fbKey);
+          renderKokoTaskProofs();
+          if (dbRoomRef && typeof dbRoomRef.child === "function") {
+            dbRoomRef.child("task_proofs").child(fbKey).remove().catch(() => {});
+          } else {
+            fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/task_proofs/${encodeURIComponent(fbKey)}`), { method: "DELETE" }).catch(() => {});
+          }
+          showToast("🗑️ تم حذف الصورة");
         }
       });
 

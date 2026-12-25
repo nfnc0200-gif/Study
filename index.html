@@ -502,6 +502,36 @@
       border: 1px solid var(--border-glow); border-radius: var(--radius-md); padding: 14px; margin-top: 10px;
     }
 
+    .proof-modal-backdrop {
+      position: fixed; inset: 0; z-index: 280;
+      background: rgba(2, 6, 23, 0.85);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .proof-modal-backdrop.open { display: flex; animation: fadeSlideIn 0.18s ease; }
+    .proof-modal-card {
+      width: 100%; max-width: 460px;
+      background: var(--glass-strong); border: 1px solid var(--border-glow);
+      border-radius: var(--radius-lg); padding: 18px;
+      box-shadow: 0 24px 60px -15px rgba(0,0,0,0.9);
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .proof-preview-img {
+      width: 100%; max-height: 240px; object-fit: cover;
+      border-radius: var(--radius-md); border: 1px solid var(--border);
+      display: none;
+    }
+    .koko-inbox-box {
+      background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(251, 191, 36, 0.45);
+      border-radius: var(--radius-md); padding: 12px; margin-bottom: 12px;
+    }
+    .koko-proof-card {
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 10px; border-radius: var(--radius-sm);
+      background: rgba(6, 9, 19, 0.78); border: 1px solid rgba(148, 163, 184, 0.2);
+    }
+    .koko-proof-card img {
+      width: 100%; max-height: 220px; object-fit: cover; border-radius: 10px;
+    }
     .toast {
       position: fixed; bottom: 18px; left: 18px; z-index: 120;
       background: var(--glass-strong); border: 1px solid var(--border-glow); color: var(--text-main);
@@ -1505,6 +1535,16 @@
             </div>
           </div>
 
+          <div id="kokoTaskProofsBox" class="koko-inbox-box" style="display:none;">
+            <div class="card-title-row" style="margin-bottom:6px;">
+              <strong style="color:#fde047;font-size:0.88rem;">📸 صور إثبات المهام (تصل لحساب كوكو المشرف فقط)</strong>
+              <span id="kokoProofsCountPill" class="pill gold">0 صورة</span>
+            </div>
+            <div id="kokoTaskProofsList" style="display:flex;flex-direction:column;gap:8px;max-height:420px;overflow-y:auto;">
+              <div class="log-meta">لا توجد صور إثبات مهام واردة حتى الآن.</div>
+            </div>
+          </div>
+
           <div id="roomDeductionsLogBox" class="deductions-feed-box">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
               <strong style="color:#fda4af;font-size:0.86rem;">⛔ سجل الخصومات والتصفير للغرفة</strong>
@@ -1643,6 +1683,20 @@
       <div id="fortuneWheelResult" class="boost-reward-tag" style="display:none;"></div>
       <button id="spinFortuneWheelBtn" type="button" class="btn btn-primary" style="width:100%;padding:10px 14px;">🎡 لف العجلة الآن</button>
     </div>
+  </div>
+
+  <!-- نافذة تصوير إثبات المذاكرة الإجباري لإتمام المهمة -->
+  <div id="taskProofModal" class="proof-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="taskProofTitle">
+    <form id="taskProofForm" class="proof-modal-card">
+      <div class="card-title-row" style="margin-bottom:0;">
+        <h3 id="taskProofTitle" class="card-title" style="color:var(--accent);">📸 إثبات المذاكرة إجباري لإتمام المهمة</h3>
+        <button type="button" id="taskProofCancelBtn" class="btn btn-sm btn-danger">إلغاء</button>
+      </div>
+      <div id="taskProofDesc" class="log-meta">يجب التقاط صورة حية أو رفع صورة أنك تذاكر الآن لإتمام المهمة؛ تُرسل الصورة لحساب كوكو المشرف فقط.</div>
+      <input id="taskProofCameraInput" class="input" type="file" accept="image/*" capture="environment" required />
+      <img id="taskProofPreview" class="proof-preview-img" alt="معاينة صورة المذاكرة" />
+      <button type="submit" id="taskProofSubmitBtn" class="btn btn-primary">📤 إرسال الصورة لكوكو وإتمام المهمة (+15 نقطة)</button>
+    </form>
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -4083,6 +4137,7 @@
             dbFeedRef = dbRoomRef.child("feed");
             dbPointsLogRef = dbRoomRef.child("points_log");
             dbDeductionsLogRef = dbRoomRef.child("deductions_log");
+            attachKokoProofsListener();
 
             dbRoomRef.child("admin_adjustments").on(
               "value",
@@ -6393,18 +6448,12 @@
         if (cb) {
           const t = state.tasks.find((x) => x.id === cb.dataset.taskToggle);
           if (!t) return;
-          t.done = cb.checked;
-          if (t.done) {
-            updateStreakOnActivity();
-            addPointsSafely(15);
-            addXpSafely(25);
-            const groupId = logAchievement(`إنجاز مهمة: ${t.title}`, "task", 15, 0, "Live", 25);
-            recordEarnedPoints(15, `إنجاز مهمة: ${t.title}`, "task", { groupId, xp: 25 });
-            recordLectureOrAchievement(`مهمة: ${t.title} (+15 نقطة)`, "achievement", "مهام المذاكرة", { groupId, points: 15, xp: 25 });
-            publishPointsChange(15, `إنجاز مهمة: ${t.title}`, state.points, 0);
-            playCheerSound("focus");
-            showToast("ممتاز! +15 نقطة و +25 XP");
+          if (cb.checked && !t.done) {
+            cb.checked = false;
+            openTaskProofModal(t.id);
+            return;
           }
+          t.done = cb.checked;
           saveAndSync();
         }
       });
@@ -6909,10 +6958,12 @@
         } catch (_) {}
       }
 
+      const _inFlightAdminCmds = new Set();
       function applyIncomingAdminCommand(cmd) {
         if (!cmd || !cmd.cmdId) return;
         const applied = getAppliedAdminCmdIds();
-        if (applied.includes(cmd.cmdId)) return;
+        if (applied.includes(cmd.cmdId) || _inFlightAdminCmds.has(cmd.cmdId)) return;
+        _inFlightAdminCmds.add(cmd.cmdId);
         markAdminCmdApplied(cmd.cmdId);
 
         if (cmd.action === "weekly_reset_all") {
@@ -7019,9 +7070,18 @@
         }
       }
 
+      let adminActionBusyLockUntil = 0;
+      let lastAdminActionSignature = "";
+      let lastAdminActionAt = 0;
+
       function executeAdminMemberAdjustment(actionType) {
         if (!isAuthorizedChallengeHost()) {
           showToast("⛔ هذا التحكم مخصص لـ UID المشرف فقط");
+          return;
+        }
+        const nowMs = Date.now();
+        if (nowMs < adminActionBusyLockUntil) {
+          showToast("⏳ جاري تنفيذ التعديل السابق، انتظر لحظة...");
           return;
         }
         const sel = document.getElementById("adminTargetMemberSelect");
@@ -7034,9 +7094,17 @@
         const minsInput = Math.max(0, Number(document.getElementById("adminDeductMinsInput")?.value) || 0);
         const customReason = (document.getElementById("adminAdjustReasonInput")?.value || "").trim();
 
+        const actionSig = `${actionType}|${targetUid}|${ptsInput}|${minsInput}|${customReason}`;
+        if (actionSig === lastAdminActionSignature && (nowMs - lastAdminActionAt) < 1800) {
+          return;
+        }
+        lastAdminActionSignature = actionSig;
+        lastAdminActionAt = nowMs;
+        adminActionBusyLockUntil = nowMs + 700;
+
         const targetMember = targetUid === myUid ? buildMemberRecord(true) : (remoteMembers[targetUid] || null);
         const targetName = targetMember?.name || "عضو";
-        const cmdId = "adm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+        const cmdId = "adm_" + nowMs + "_" + Math.random().toString(36).slice(2, 6);
 
         if (actionType === "remove_member") {
           if (targetUid === myUid) {
@@ -7089,13 +7157,37 @@
         recordAdminBalanceMutation(targetUid, deltaPtsSigned, deltaMinsSigned, cmdId, reason);
 
         if (targetUid === myUid) {
-          applyIncomingAdminCommand({
-            cmdId,
-            action: actionType,
-            deltaPoints: ptsInput,
-            deltaMinutes: minsInput,
-            reason
-          });
+          markAdminCmdApplied(cmdId);
+          const oldPts = Number(state.points) || 0;
+          if (actionType === "zero_points") {
+            state.points = 0;
+            if (oldPts > 0) publishPointsChange(-oldPts, reason, 0, 0);
+          } else if (actionType === "add") {
+            if (ptsInput > 0) addPointsSafely(ptsInput);
+            if (minsInput > 0) {
+              const dKey = todayISO();
+              if (!state.studyMinutesByDay || typeof state.studyMinutesByDay !== "object") state.studyMinutesByDay = {};
+              state.studyMinutesByDay[dKey] = (Number(state.studyMinutesByDay[dKey]) || 0) + minsInput;
+              addXpSafely(Math.round((minsInput / 60) * 100) || 15);
+            }
+            const groupId = logAchievement(reason, "admin_add", ptsInput, minsInput, "Live", ptsInput);
+            recordEarnedPoints(ptsInput, reason, "admin_add", { groupId, minutes: minsInput, xp: ptsInput });
+            recordLectureOrAchievement(`${reason} (+${ptsInput} نقطة)`, "achievement", "إضافة من المشرف", { groupId, points: ptsInput, minutes: minsInput });
+            publishPointsChange(ptsInput, reason, state.points, minsInput);
+            playCheerSound("hype");
+          } else if (actionType === "deduct") {
+            if (ptsInput > 0) addPointsSafely(-ptsInput);
+            if (minsInput > 0) deductStudyMinutesSafely(minsInput, todayISO());
+            publishPointsChange(-ptsInput, reason, state.points, -minsInput);
+          }
+          state.adminAdjustVersion = nextTargetVer;
+          localMutationTs = Date.now();
+          state.lastModifiedAt = localMutationTs;
+          saveAndSync(true);
+          if (document.getElementById("adminDeductPointsInput")) document.getElementById("adminDeductPointsInput").value = "";
+          if (document.getElementById("adminDeductMinsInput")) document.getElementById("adminDeductMinsInput").value = "";
+          if (document.getElementById("adminAdjustReasonInput")) document.getElementById("adminAdjustReasonInput").value = "";
+          showToast(actionType === "add" ? `✅ تمت إضافة النقاط/الدقائق إلى ${targetName} بنجاح` : `✅ تم تنفيذ التعديل على ${targetName} بنجاح`);
           return;
         }
 
@@ -7112,6 +7204,7 @@
           const nextTodayMins = actionType === "zero_points"
             ? prevTodayMins
             : Math.max(0, prevTodayMins + deltaMinsSigned);
+          const updatedAtTs = Date.now();
           const updatedRec = {
             ...targetMember,
             points: nextPts,
@@ -7119,18 +7212,8 @@
             weeklyHours: Number((nextMins / 60).toFixed(2)),
             todayMinutes: nextTodayMins,
             adminAdjustVersion: nextTargetVer,
-            updatedAt: Date.now()
+            updatedAt: updatedAtTs
           };
-          // تحديث لقطة user_states للعضو المستهدف أيضاً حتى لا ترجع نقاطه القديمة عند المزامنة
-          if (dbRoomRef && typeof dbRoomRef.child === "function") {
-            const targetStatePatch = {
-              points: nextPts,
-              adminAdjustVersion: nextTargetVer,
-              lastModifiedAt: updatedRec.updatedAt,
-              updatedAt: updatedRec.updatedAt
-            };
-            dbRoomRef.child("user_states").child(targetUid).update(targetStatePatch).catch(() => {});
-          }
           remoteMembers[targetUid] = updatedRec;
           try {
             localStorage.setItem(ROOM_FALLBACK_PREFIX + currentRoom, JSON.stringify(remoteMembers));
@@ -7143,7 +7226,7 @@
               weeklyHours: updatedRec.weeklyHours,
               todayMinutes: nextTodayMins,
               adminAdjustVersion: nextTargetVer,
-              updatedAt: updatedRec.updatedAt
+              updatedAt: updatedAtTs
             }).catch(() => {});
           } else {
             fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/members/${encodeURIComponent(targetUid)}`), {
@@ -7155,16 +7238,13 @@
                 weeklyHours: updatedRec.weeklyHours,
                 todayMinutes: nextTodayMins,
                 adminAdjustVersion: nextTargetVer,
-                updatedAt: updatedRec.updatedAt
+                updatedAt: updatedAtTs
               })
             }).catch(() => {});
           }
 
-          // لا نعدّل user_states مباشرة قبل تطبيق أمر admin_adjustments على جهاز العضو
-          // حتى لا يُحتسب التعديل مرتين (مرة من user_states ومرة من admin_adjustments)
-
           const logEntry = {
-            id: "pl_adm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+            id: "pl_adm_" + updatedAtTs + "_" + Math.random().toString(36).slice(2, 6),
             uid: targetUid,
             userName: targetName,
             delta: deltaPtsSigned,
@@ -7173,7 +7253,7 @@
             reason,
             totalAfter: nextPts,
             timeStr: new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" }),
-            ts: Date.now()
+            ts: updatedAtTs
           };
           roomPointsLogs = [logEntry, ...roomPointsLogs];
           if (isDeductionEntry(logEntry)) syncDeductionToRoom(logEntry);
@@ -7208,7 +7288,7 @@
           reason,
           skipRemoteLog: true,
           issuedBy: myUid,
-          issuedAt: Date.now()
+          issuedAt: nowMs
         };
         if (dbRoomRef && typeof dbRoomRef.child === "function") {
           dbRoomRef.child("admin_adjustments").child(targetUid).set(cmdPayload).catch(() => {});
@@ -7919,6 +7999,198 @@
           showToast(`🎡 مبروك! ربحت ${seg.label} من عجلة الحظ اليومية`);
         }, 4250);
       });
+
+
+      /* =====================================================================
+         17. إثبات المذاكرة الإجباري للمهام (يُرسل لحساب كوكو المشرف فقط)
+         ===================================================================== */
+      let pendingProofTaskId = null;
+      let pendingProofDataUrl = "";
+      let kokoTaskProofs = [];
+
+      function compressProofImageToDataUrl(file) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const img = new Image();
+            img.onload = () => {
+              const maxSide = 720;
+              let w = img.width || 640;
+              let h = img.height || 480;
+              if (w > h && w > maxSide) {
+                h = Math.round((h * maxSide) / w);
+                w = maxSide;
+              } else if (h >= w && h > maxSide) {
+                w = Math.round((w * maxSide) / h);
+                h = maxSide;
+              }
+              const canvas = document.createElement("canvas");
+              canvas.width = w;
+              canvas.height = h;
+              const ctx = canvas.getContext("2d");
+              ctx.drawImage(img, 0, 0, w, h);
+              resolve(canvas.toDataURL("image/jpeg", 0.68));
+            };
+            img.onerror = reject;
+            img.src = String(reader.result || "");
+          };
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+      }
+
+      function openTaskProofModal(taskId) {
+        const task = state.tasks.find((x) => x.id === taskId);
+        if (!task) return;
+        pendingProofTaskId = taskId;
+        pendingProofDataUrl = "";
+        const modal = document.getElementById("taskProofModal");
+        const desc = document.getElementById("taskProofDesc");
+        const inp = document.getElementById("taskProofCameraInput");
+        const prev = document.getElementById("taskProofPreview");
+        if (desc) desc.textContent = `المهمة: "${task.title}" — صور صورة حية أنك تذاكر الآن. تُرسل الصورة لحساب كوكو المشرف فقط.`;
+        if (inp) inp.value = "";
+        if (prev) { prev.src = ""; prev.style.display = "none"; }
+        if (modal) modal.classList.add("open");
+      }
+
+      function closeTaskProofModal() {
+        pendingProofTaskId = null;
+        pendingProofDataUrl = "";
+        document.getElementById("taskProofModal")?.classList.remove("open");
+      }
+
+      document.getElementById("taskProofCancelBtn")?.addEventListener("click", () => {
+        closeTaskProofModal();
+        renderTasksAndSpacedReviews();
+        showToast("تم إلغاء إتمام المهمة — الصورة إجبارية");
+      });
+
+      document.getElementById("taskProofCameraInput")?.addEventListener("change", async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          pendingProofDataUrl = await compressProofImageToDataUrl(file);
+          const prev = document.getElementById("taskProofPreview");
+          if (prev) {
+            prev.src = pendingProofDataUrl;
+            prev.style.display = "block";
+          }
+        } catch (_) {
+          showToast("تعذر قراءة الصورة، جرّب تصويرها مرة أخرى");
+        }
+      });
+
+      document.getElementById("taskProofForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const task = state.tasks.find((x) => x.id === pendingProofTaskId);
+        if (!task) { closeTaskProofModal(); return; }
+        const file = document.getElementById("taskProofCameraInput")?.files?.[0];
+        if (!file && !pendingProofDataUrl) {
+          showToast("يجب تصوير أو اختيار صورة أولاً");
+          return;
+        }
+        if (!pendingProofDataUrl && file) {
+          pendingProofDataUrl = await compressProofImageToDataUrl(file);
+        }
+
+        const proofPayload = {
+          id: "prf_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+          recipient: "koko",
+          uid: myUid,
+          studentName: state.profile.name,
+          taskId: task.id,
+          taskTitle: task.title,
+          imageDataUrl: pendingProofDataUrl,
+          timeStr: new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" }),
+          ts: Date.now()
+        };
+
+        // إرسال الصورة لمسار مخصص لحساب كوكو المشرف فقط
+        const kokoPath = `study_rooms/${currentRoom}/admin_proofs/koko`;
+        if (dbRoomRef && typeof dbRoomRef.child === "function") {
+          dbRoomRef.child("admin_proofs").child("koko").push(proofPayload).catch(() => {});
+        } else {
+          fetch(buildRestUrl(`${kokoPath}`), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(proofPayload)
+          }).catch(() => {});
+        }
+
+        task.done = true;
+        updateStreakOnActivity();
+        addPointsSafely(15);
+        addXpSafely(25);
+        const groupId = logAchievement(`إنجاز مهمة (بصورة إثبات): ${task.title}`, "task", 15, 0, "Live", 25);
+        recordEarnedPoints(15, `إنجاز مهمة: ${task.title}`, "task", { groupId, xp: 25 });
+        recordLectureOrAchievement(`مهمة: ${task.title} (+15 نقطة)`, "achievement", "مهام المذاكرة", { groupId, points: 15, xp: 25 });
+        publishPointsChange(15, `إنجاز مهمة: ${task.title}`, state.points, 0);
+        playCheerSound("focus");
+        closeTaskProofModal();
+        saveAndSync(true);
+        showToast("📸 تم إرسال صورة الإثبات لكوكو المشرف وإتمام المهمة (+15 نقطة)");
+      });
+
+      function renderKokoTaskProofs() {
+        const box = document.getElementById("kokoTaskProofsBox");
+        const list = document.getElementById("kokoTaskProofsList");
+        const pill = document.getElementById("kokoProofsCountPill");
+        if (!box || !list) return;
+        const isKoko = isAuthorizedChallengeHost();
+        box.style.display = isKoko ? "block" : "none";
+        if (!isKoko) return;
+        if (pill) pill.textContent = `${kokoTaskProofs.length} صورة`;
+        if (!kokoTaskProofs.length) {
+          list.innerHTML = `<div class="log-meta">لا توجد صور إثبات مهام واردة حتى الآن.</div>`;
+          return;
+        }
+        list.innerHTML = kokoTaskProofs.slice(0, 25).map((p) => `
+          <div class="koko-proof-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div>
+                <strong style="color:#fde047;">${escapeHtml(p.studentName || "طالب")}</strong>
+                <span class="log-meta"> • المهمة: ${escapeHtml(p.taskTitle || "")} • ${escapeHtml(p.timeStr || "")}</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-danger" data-del-proof-key="${escapeHtml(p._fbKey || "")}">حذف</button>
+            </div>
+            ${p.imageDataUrl ? `<img src="${p.imageDataUrl}" alt="صورة إثبات مذاكرة" />` : ""}
+          </div>
+        `).join("");
+      }
+
+      document.getElementById("kokoTaskProofsList")?.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-del-proof-key]");
+        if (!btn || !isAuthorizedChallengeHost()) return;
+        const fbKey = btn.dataset.delProofKey;
+        kokoTaskProofs = kokoTaskProofs.filter((x) => x._fbKey !== fbKey);
+        renderKokoTaskProofs();
+        if (fbKey && dbRoomRef) {
+          dbRoomRef.child("admin_proofs").child("koko").child(fbKey).remove().catch(() => {});
+        }
+      });
+
+      function attachKokoProofsListener() {
+        if (!dbRoomRef || typeof dbRoomRef.child !== "function") return;
+        const ref = dbRoomRef.child("admin_proofs").child("koko");
+        ref.off();
+        if (!isAuthorizedChallengeHost()) {
+          renderKokoTaskProofs();
+          return;
+        }
+        ref.limitToLast(25).on("value", (snap) => {
+          const val = snap.val();
+          const arr = [];
+          if (val && typeof val === "object") {
+            for (const [k, item] of Object.entries(val)) {
+              if (item && item.imageDataUrl) arr.push({ ...item, _fbKey: k });
+            }
+          }
+          arr.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+          kokoTaskProofs = arr;
+          renderKokoTaskProofs();
+        }, () => {});
+      }
 
       checkAutomaticWeeklyReset();
       renderTimerDisplay();

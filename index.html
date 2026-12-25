@@ -1714,7 +1714,7 @@
         <button type="button" id="taskProofCancelBtn" class="btn btn-sm btn-danger">إلغاء</button>
       </div>
       <div id="taskProofDesc" class="log-meta">يجب التقاط صورة حية أو رفع صورة أنك تذاكر الآن لإتمام المهمة؛ تُرسل الصورة لكوكو وتنتظر موافقته أو رفضه قبل اعتماد المهمة.</div>
-      <input id="taskProofCameraInput" class="input" type="file" accept="image/*" capture="environment" required />
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><input id="taskProofCameraInput" class="input" type="file" accept="image/*" capture="environment" style="flex:1;min-width:180px;" required /><input id="taskProofGalleryInput" type="file" accept="image/*" style="display:none;" /><button type="button" id="taskProofGalleryBtn" class="btn btn-sm">🖼️ من الهاتف</button></div>
       <img id="taskProofPreview" class="proof-preview-img" alt="معاينة صورة المذاكرة" />
       <button type="submit" id="taskProofSubmitBtn" class="btn btn-primary">📤 إرسال الصورة لكوكو وانتظار الموافقة</button>
     </form>
@@ -8164,7 +8164,9 @@
         const inp = document.getElementById("taskProofCameraInput");
         const prev = document.getElementById("taskProofPreview");
         if (desc) desc.textContent = `المهمة: "${task.title}" — صور صورة حية أنك تذاكر الآن. ستنتظر موافقة أو رفض كوكو.`;
-        if (inp) inp.value = "";
+        if (inp) { inp.value = ""; inp.required = true; }
+        const galInp = document.getElementById("taskProofGalleryInput");
+        if (galInp) galInp.value = "";
         if (prev) { prev.src = ""; prev.style.display = "none"; }
         if (modal) modal.classList.add("open");
       }
@@ -8196,11 +8198,32 @@
         }
       });
 
+      document.getElementById("taskProofGalleryBtn")?.addEventListener("click", () => {
+        document.getElementById("taskProofGalleryInput")?.click();
+      });
+
+      document.getElementById("taskProofGalleryInput")?.addEventListener("change", async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          pendingProofDataUrl = await compressProofImageToDataUrl(file);
+          const prev = document.getElementById("taskProofPreview");
+          if (prev) {
+            prev.src = pendingProofDataUrl;
+            prev.style.display = "block";
+          }
+          const camInp = document.getElementById("taskProofCameraInput");
+          if (camInp) camInp.required = false;
+        } catch (_) {
+          showToast("تعذر قراءة الصورة من الهاتف");
+        }
+      });
+
       document.getElementById("taskProofForm")?.addEventListener("submit", async (e) => {
         e.preventDefault();
         const task = state.tasks.find((x) => x.id === pendingProofTaskId);
         if (!task) { closeTaskProofModal(); return; }
-        const file = document.getElementById("taskProofCameraInput")?.files?.[0];
+        const file = document.getElementById("taskProofCameraInput")?.files?.[0] || document.getElementById("taskProofGalleryInput")?.files?.[0];
         if (!file && !pendingProofDataUrl) {
           showToast("يجب تصوير أو اختيار صورة أولاً");
           return;

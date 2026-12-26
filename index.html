@@ -3787,6 +3787,7 @@
           timerStatusPill.className = incomingSprint.status === "paused" ? "pill warn" : "pill danger";
           timerStatusPill.textContent = incomingSprint.status === "paused" ? "⏸️ التحدي الجماعي متوقف مؤقتاً" : "❌ تم إلغاء التحدي الجماعي";
           if (incomingSprint.status !== "paused") {
+            timerSprintId = null;
             currentSprintParticipation = null;
             lastAutoStartedSprintId = null;
           }
@@ -4830,6 +4831,7 @@
           b.classList.toggle("active", Number(b.dataset.mins) === mins);
         });
         renderTimerDisplay(true);
+        timerSprintId = activeSprint.id;
         startLocalTimerEngine(remSecs);
         if (showNotify) {
           playCheerSound("power");
@@ -4840,6 +4842,8 @@
           );
         }
       }
+
+      let timerSprintId = null; // المؤقت الحالي تابع لأنهي تحدي
 
       function startLocalTimerEngine(initialSecs = null) {
         if (typeof initialSecs === "number") {
@@ -4943,6 +4947,14 @@
               return;
             }
 
+            // وقت التحدي الجماعي مبيتحسبش تاني كجلسة فردية
+            if (timerSprintId && !soloPriorityMode) {
+              const finished = activeSprint && activeSprint.id === timerSprintId ? activeSprint : { id: timerSprintId, durationMins: doneMins, endAt: Date.now() };
+              timerSprintId = null;
+              awardSharedSprintCompletionToMe(finished);
+              return;
+            }
+
             const earnedPts = calculatePointsForMinutes(doneMins);
             addStudyMinutes(doneMins, `جلسة تركيز (${doneMins} دقيقة)`, {
               type: "session",
@@ -4990,6 +5002,7 @@
           b.classList.toggle("active", Number(b.dataset.mins) === mins);
         });
         renderTimerDisplay(true);
+        timerSprintId = sprintObj.id;
         startLocalTimerEngine(remSecs);
         playCheerSound("power");
         if (showNotify) {
@@ -4998,6 +5011,7 @@
       }
 
       function setPresetMinutes(mins) {
+        timerSprintId = null;
         openSessionMode = false;
         finishOpenBtn.style.display = "none";
         const m = Math.max(1, Math.min(240, Number(mins) || 25));
@@ -5021,6 +5035,7 @@
       });
 
       document.getElementById("openModeBtn").addEventListener("click", () => {
+        timerSprintId = null;
         clearInterval(timerId);
         isRunning = false;
         openSessionMode = true;
@@ -5034,6 +5049,7 @@
       });
 
       document.getElementById("applyCustomMinsBtn").addEventListener("click", () => {
+        timerSprintId = null;
         const val = parseInt(document.getElementById("customMinsInput").value, 10);
         if (!val || val < 1 || val > 240) {
           showToast("أدخل عدداً بين 1 و 240 دقيقة");
@@ -5094,6 +5110,7 @@
             return;
           }
           elapsedMins = Math.max(1, Math.round(spentSecs / 60));
+          if (timerSprintId) { markSprintAsRewarded(timerSprintId); timerSprintId = null; }
           secondsLeft = timerMinutes * 60;
           renderTimerDisplay(true);
         }
@@ -5113,6 +5130,7 @@
       });
 
       document.getElementById("resetTimerBtn").addEventListener("click", () => {
+        timerSprintId = null;
         if (openSessionMode) {
           clearInterval(timerId);
           isRunning = false;
@@ -8419,36 +8437,15 @@
         myProofReviews[proofId] = { ...proofPayload, imageDataUrl: "", seenBySender: false };
         saveMyProofReviewsCache();
 
-        const proofsPath = `study_rooms/${encodeURIComponent(currentRoom)}/task_proofs`;
-        if (dbRoomRef && typeof dbRoomRef.child === "function") {
-          const newRef = dbRoomRef.child("task_proofs").push();
-          proofPayload._fbKey = newRef.key;
-          myProofReviews[newRef.key] = { ...proofPayload, imageDataUrl: "", seenBySender: false };
-          delete myProofReviews[proofId];
-          saveMyProofReviewsCache();
-          newRef.set(proofPayload).then(() => {
-            showToast("✅ تم إرسال الصورة لكوكو — في انتظار موافقته أو رفضه");
-          }).catch((err) => {
-            setFirebaseWriteErrorBadge(err);
-            showToast("⚠️ تعذر إرسال الصورة لـ Firebase — تحقق من الصلاحيات");
-          });
-        } else {
-          fetch(buildRestUrl(proofsPath), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(proofPayload)
-          }).then((resp) => {
-            if (!resp.ok) throw new Error("HTTP " + resp.status);
-            showToast("✅ تم إرسال الصورة لكوكو — في انتظار موافقته أو رفضه");
-          }).catch(() => {
-            showToast("⚠️ تعذر إرسال الصورة عبر الشبكة");
-          });
-        }
+        const box = loadProofOutbox();
+        box.push({ room: currentRoom, payload: proofPayload });
+        if (!saveProofOutbox(box)) { showToast("⚠️ ذاكرة الجهاز ممتلئة — تعذر حفظ الصورة"); return; }
+        flushProofOutbox();
 
         closeTaskProofModal();
         renderTasksAndSpacedReviews();
         renderPendingProofWaitBox();
-        showToast("⏳ تم إرسال الصورة لكوكو — في انتظار موافقته أو رفضه");
+        showToast("⏳ جاري إرسال الصورة لكوكو...");
       });
 
       function applyProofDecisionToSender(proofItem) {
@@ -8456,12 +8453,13 @@
         const key = proofItem._fbKey || proofItem.id;
         const prevLocal = myProofReviews[key] || {};
         if (prevLocal.status === proofItem.status && prevLocal.decisionApplied) return;
+        const alreadyDone = state.tasks.some((x) => x.id === proofItem.taskId && x.done);
 
         const task = state.tasks.find((x) => x.id === proofItem.taskId);
         const pts = Number(proofItem.rewardPoints) || 15;
         const xp = Number(proofItem.rewardXp) || 25;
 
-        if (proofItem.status === "approved") {
+        if (proofItem.status === "approved" && !alreadyDone) {
           if (task) task.done = true;
           updateStreakOnActivity();
           addPointsSafely(pts);
@@ -8498,36 +8496,82 @@
         renderPendingProofWaitBox();
       }
 
-      function decideKokoProof(fbKey, decision, rejectReason = "") {
+      const PROOF_OUTBOX_KEY = "mozakra_proof_outbox_v1";
+      let proofOutboxBusy = false;
+      function loadProofOutbox() {
+        try { return JSON.parse(localStorage.getItem(PROOF_OUTBOX_KEY) || "[]"); } catch (_) { return []; }
+      }
+      function saveProofOutbox(list) {
+        try { localStorage.setItem(PROOF_OUTBOX_KEY, JSON.stringify(list)); return true; } catch (_) { return false; }
+      }
+      function roomUrl(path, room = currentRoom) {
+        return buildRestUrl(`study_rooms/${encodeURIComponent(room)}/${path}`);
+      }
+      // الصورة تفضل محفوظة على الجهاز لحد ما السيرفر يأكد استلامها
+      async function flushProofOutbox() {
+        if (proofOutboxBusy) return;
+        proofOutboxBusy = true;
+        for (const job of loadProofOutbox()) {
+          try {
+            const url = roomUrl(`task_proofs/${job.payload.id}`, job.room);
+            const check = await fetch(url, { cache: "no-store" });
+            if (!check.ok) throw new Error("HTTP " + check.status);
+            if (!(await check.json())) {
+              const resp = await fetch(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(job.payload) });
+              if (!resp.ok) throw new Error("HTTP " + resp.status);
+            }
+            saveProofOutbox(loadProofOutbox().filter((x) => x.payload.id !== job.payload.id));
+            showToast("✅ وصلت الصورة لكوكو — في انتظار قراره");
+          } catch (_) {
+            showToast("⚠️ الصورة لسه موصلتش — هنعيد إرسالها تلقائياً");
+          }
+        }
+        proofOutboxBusy = false;
+      }
+      window.addEventListener("online", flushProofOutbox);
+
+      let proofsMap = {};
+      let legacyProofsMap = {};
+
+      function rebuildProofs() {
+        const all = [];
+        for (const [source, map] of [["task_proofs", proofsMap], ["admin_proofs/koko", legacyProofsMap]]) {
+          for (const [k, item] of Object.entries(map || {})) {
+            if (item && typeof item === "object") all.push({ ...item, _fbKey: k, _source: source });
+          }
+        }
+        all.forEach((p) => {
+          if (p.uid === myUid && (p.status === "approved" || p.status === "rejected")) applyProofDecisionToSender(p);
+        });
+        // المشرف يشوف كل صورة لسه من غير قرار مهما كان تاريخها
+        kokoTaskProofs = all
+          .filter((p) => p.status !== "approved" && p.status !== "rejected" && (p.imageDataUrl || p.imageData || p.image))
+          .sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
+        renderKokoTaskProofs();
+        renderPendingProofWaitBox();
+      }
+
+      async function decideKokoProof(fbKey, decision, rejectReason = "") {
         if (!isAuthorizedChallengeHost() || !fbKey) return;
         const item = kokoTaskProofs.find((x) => x._fbKey === fbKey);
         if (!item) return;
-        const nowTs = Date.now();
-        const updatedItem = {
-          ...item,
+        const patch = {
           status: decision,
-          rejectReason: decision === "rejected" ? String(rejectReason || "").trim() : "",
+          rejectReason: decision === "rejected" ? String(rejectReason).trim() : "",
           decidedBy: state.profile.name || "koko",
-          updatedAt: nowTs
+          updatedAt: Date.now(),
+          imageDataUrl: "", imageData: null, image: null
         };
-        const cleanPayload = { ...updatedItem };
-        delete cleanPayload._fbKey;
-
-        const subPath = item._source === "legacy" ? `admin_proofs/koko/${fbKey}` : `task_proofs/${fbKey}`;
-        const targetRef = dbRoomRef ? dbRoomRef.child(subPath) : null;
-        if (targetRef) {
-          targetRef.set(cleanPayload).catch(() => {});
-        } else {
-          fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/${subPath}`), {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(cleanPayload)
-          }).catch(() => {});
+        try {
+          const resp = await fetch(roomUrl(`${item._source}/${fbKey}`), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          const map = item._source === "task_proofs" ? proofsMap : legacyProofsMap;
+          map[fbKey] = { ...map[fbKey], ...patch };
+          rebuildProofs();
+          showToast(decision === "approved" ? "✅ تمت الموافقة على صورة المهمة" : "✕ تم رفض الصورة وإرسال السبب");
+        } catch (_) {
+          showToast("⚠️ القرار متبعتش — الصورة لسه موجودة، جرّب تاني");
         }
-
-        kokoTaskProofs = kokoTaskProofs.map((x) => (x._fbKey === fbKey ? updatedItem : x));
-        renderKokoTaskProofs();
-        showToast(decision === "approved" ? "✅ تمت الموافقة على صورة المهمة" : "✕ تم رفض الصورة وإرسال السبب");
       }
 
       function renderKokoTaskProofs() {
@@ -8538,39 +8582,27 @@
         const isKoko = isAuthorizedChallengeHost();
         box.style.display = isKoko ? "block" : "none";
         if (!isKoko) return;
-
         if (pill) pill.textContent = `${kokoTaskProofs.length} صورة`;
-        if (!kokoTaskProofs.length) {
-          list.innerHTML = `<div class="log-meta">لا توجد صور إثبات مهام واردة حتى الآن.</div>`;
-          return;
-        }
-
-        list.innerHTML = kokoTaskProofs.map((p) => {
-          const stBadge = p.status === "approved"
-            ? `<span class="pill ok">✓ مقبولة</span>`
-            : p.status === "rejected"
-              ? `<span class="pill danger">✕ مرفوضة</span>`
-              : `<span class="pill warn">⏳ بانتظار المراجعة</span>`;
-          const encodedSrc = encodeURIComponent(p.imageDataUrl || "");
-          const safeTitle = escapeHtml(`إثبات: ${p.taskTitle || "مهمة"} — ${p.userName || ""}`);
+        const html = kokoTaskProofs.length ? kokoTaskProofs.map((p) => {
+          const src = String(p.imageDataUrl || p.imageData || p.image || "");
+          const safeSrc = src.startsWith("data:image/") ? escapeHtml(src) : "";
+          const name = p.studentName || p.userName || "طالب";
+          const when = p.ts ? new Date(Number(p.ts)).toLocaleString("ar-EG", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
           return `
             <div class="koko-proof-card">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <div><strong>${escapeHtml(p.studentName || p.userName || "طالب")}</strong> — ${escapeHtml(p.taskTitle || "")}</div>
-                ${stBadge}
+              <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div><strong>${escapeHtml(name)}</strong> — ${escapeHtml(p.taskTitle || "مهمة")}</div>
+                <span class="pill warn">⏳ بانتظار المراجعة</span>
               </div>
-              <div class="log-meta">${escapeHtml(p.timeStr || "")}</div>
-              ${p.imageDataUrl ? `<img src="${p.imageDataUrl}" alt="صورة إثبات" loading="lazy" />` : ""}
+              <div class="log-meta">${escapeHtml(when)}</div>
+              <img src="${safeSrc}" alt="صورة إثبات" data-zoom-proof-src="${encodeURIComponent(src)}" style="cursor:zoom-in;" />
               <div class="koko-proof-actions">
-                ${p.imageDataUrl ? `<button type="button" class="btn btn-sm btn-primary" data-zoom-proof-src="${encodedSrc}" data-zoom-proof-title="${safeTitle}">🔍 تكبير الصورة</button>` : ""}
-                <button type="button" class="btn btn-sm btn-good" data-koko-approve="${escapeHtml(p._fbKey || "")}">✓ موافقة</button>
-                <button type="button" class="btn btn-sm btn-danger" data-koko-reject="${escapeHtml(p._fbKey || "")}">✕ رفض مع سبب</button>
-                <button type="button" class="btn btn-sm btn-danger" data-koko-delete-proof="${escapeHtml(p._fbKey || "")}">🗑️ حذف الصورة</button>
+                <button type="button" class="btn btn-sm btn-good" data-koko-approve="${escapeHtml(p._fbKey)}">✓ موافقة</button>
+                <button type="button" class="btn btn-sm btn-danger" data-koko-reject="${escapeHtml(p._fbKey)}">✕ رفض مع سبب</button>
               </div>
-              ${p.rejectReason ? `<div class="log-meta" style="color:#fda4af;">سبب الرفض: ${escapeHtml(p.rejectReason)}</div>` : ""}
-            </div>
-          `;
-        }).join("");
+            </div>`;
+        }).join("") : `<div class="log-meta">لا توجد صور بانتظار المراجعة.</div>`;
+        if (list.innerHTML !== html) list.innerHTML = html;
       }
 
       document.getElementById("kokoTaskProofsList")?.addEventListener("click", (e) => {
@@ -8587,19 +8619,6 @@
           if (inp) inp.value = "";
           if (modal) modal.classList.add("open");
           return;
-        }
-        const delProofBtn = e.target.closest("[data-koko-delete-proof]");
-        if (delProofBtn) {
-          const fbKey = delProofBtn.dataset.kokoDeleteProof;
-          if (!fbKey) return;
-          kokoTaskProofs = kokoTaskProofs.filter((item) => item._fbKey !== fbKey);
-          renderKokoTaskProofs();
-          if (dbRoomRef && typeof dbRoomRef.child === "function") {
-            dbRoomRef.child("task_proofs").child(fbKey).remove().catch(() => {});
-          } else {
-            fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/task_proofs/${encodeURIComponent(fbKey)}`), { method: "DELETE" }).catch(() => {});
-          }
-          showToast("🗑️ تم حذف الصورة");
         }
       });
 
@@ -8618,79 +8637,51 @@
       });
 
       function attachKokoProofsListener() {
-        if (!dbRoomRef || typeof dbRoomRef.child !== "function") return;
-        const proofsRef = dbRoomRef.child("task_proofs");
-        const legacyRef = dbRoomRef.child("admin_proofs").child("koko");
-        let mainMap = {};
-        let legacyMap = {};
-
-        const rebuildProofs = () => {
-          const merged = new Map();
-          for (const [k, item] of Object.entries(mainMap)) {
-            if (item && typeof item === "object") {
-              merged.set(item.id || k, { ...item, _fbKey: k, _source: "main" });
-            }
-          }
-          for (const [k, item] of Object.entries(legacyMap)) {
-            if (item && typeof item === "object") {
-              const idKey = item.id || k;
-              if (!merged.has(idKey)) {
-                merged.set(idKey, { ...item, _fbKey: k, _source: "legacy" });
-              }
-            }
-          }
-          const arr = Array.from(merged.values());
-          for (const entry of arr) {
-            if (entry.uid === myUid && (entry.status === "approved" || entry.status === "rejected")) {
-              applyProofDecisionToSender(entry);
-            }
-          }
-          arr.sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
-          kokoTaskProofs = arr;
-          renderKokoTaskProofs();
-          renderTasksAndSpacedReviews();
-          renderPendingProofWaitBox();
-        };
-
-        proofsRef.off();
-        proofsRef.limitToLast(40).on("value", (snap) => {
-          const val = snap.val();
-          mainMap = (val && typeof val === "object") ? val : {};
-          rebuildProofs();
-        }, () => {});
-
-        legacyRef.off();
-        legacyRef.limitToLast(20).on("value", (snap) => {
-          const val = snap.val();
-          legacyMap = (val && typeof val === "object") ? val : {};
-          rebuildProofs();
-        }, () => {});
+        attachKokoComplaintsListener();
+        flushProofOutbox();
+        const db = getOrInitDatabase();
+        if (!db) return;
+        const a = db.ref(`study_rooms/${currentRoom}/task_proofs`);
+        const b = db.ref(`study_rooms/${currentRoom}/admin_proofs/koko`);
+        a.off(); b.off();
+        a.on("value", (snap) => { proofsMap = snap.val() || {}; rebuildProofs(); }, () => {});
+        b.on("value", (snap) => { legacyProofsMap = snap.val() || {}; rebuildProofs(); }, () => {});
       }
 
 
-      /* =====================================================================
-         18. نظام الشكاوى (تُرسل لحساب المشرف koko فقط) + الحذف النهائي لصور الإثبات
-         ===================================================================== */
-      const COMPLAINTS_CACHE_KEY = "mozakra_koko_complaints_v1_" + currentRoom;
-      const DELETED_PROOFS_KEY = "mozakra_deleted_proof_keys_v1_" + myUid;
+      /* 18. الشكاوى والردود (مسار واحد: koko_complaints) */
       let kokoComplaintsListData = [];
+      let replyDraft = "";
+      document.getElementById("kokoComplaintsList")?.addEventListener("input", (e) => {
+        if (e.target.matches("[data-koko-reply-input]")) replyDraft = e.target.value;
+      });
 
-      function getDeletedProofKeysSet() {
-        try {
-          const raw = localStorage.getItem(DELETED_PROOFS_KEY);
-          const arr = raw ? JSON.parse(raw) : [];
-          return new Set(Array.isArray(arr) ? arr.map(String) : []);
-        } catch (_) {
-          return new Set();
-        }
+      function applyComplaints(val) {
+        const entries = Object.entries(val || {}).filter(([, c]) => c && typeof c === "object" && c.reason);
+        kokoComplaintsListData = entries.map(([k, c]) => ({ ...c, _fbKey: k })).sort((x, y) => (Number(y.ts) || 0) - (Number(x.ts) || 0));
+        kokoComplaintsListData.filter((c) => c.uid === myUid && c.replyText).forEach((c) => {
+          myComplaintRepliesMap[c.id || c._fbKey] = { targetUid: myUid, reason: c.reason, replyText: c.replyText, repliedAt: c.repliedAt, repliedAtStr: c.repliedAtStr };
+        });
+        saveMyComplaintRepliesCache();
+        renderKokoComplaintsInbox();
+        renderMyComplaintRepliesInbox();
       }
 
-      function markProofKeyAsDeletedPermanently(proofKey) {
-        if (!proofKey) return;
-        const set = getDeletedProofKeysSet();
-        set.add(String(proofKey));
+      function attachKokoComplaintsListener() {
+        const db = getOrInitDatabase();
+        if (!db) return;
+        const ref = db.ref(`study_rooms/${currentRoom}/koko_complaints`);
+        ref.off();
+        ref.on("value", (snap) => applyComplaints(snap.val()), () => {});
+      }
+
+      // مزامنة احتياطية لو الاتصال اللحظي وقع
+      async function syncMyComplaintRepliesFromCloud() {
+        flushProofOutbox();
         try {
-          localStorage.setItem(DELETED_PROOFS_KEY, JSON.stringify(Array.from(set).slice(-300)));
+          const [c, p] = await Promise.all(["koko_complaints", "task_proofs"].map((x) => fetch(roomUrl(x), { cache: "no-store" })));
+          if (c.ok) applyComplaints(await c.json());
+          if (p.ok) { proofsMap = (await p.json()) || {}; rebuildProofs(); }
         } catch (_) {}
       }
 
@@ -8721,6 +8712,7 @@
           id: "cmp_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
           uid: myUid,
           senderName: state.profile?.name || getCurrentAuthUsername() || "مستخدم",
+          userName: state.profile?.name || getCurrentAuthUsername() || "مستخدم",
           room: currentRoom,
           reason,
           details,
@@ -8750,195 +8742,6 @@
         showToast(sent ? "📣 تم إرسال شكواك إلى حساب المشرف كوكو فقط" : "تعذر إرسال الشكوى حالياً — حاول مرة أخرى");
       });
 
-      function renderKokoComplaintsInbox() {
-        const box = document.getElementById("kokoComplaintsBox");
-        const list = document.getElementById("kokoComplaintsList");
-        const pill = document.getElementById("kokoComplaintsCountPill");
-        if (!box || !list || !pill) return;
-        const isKoko = isAuthorizedChallengeHost();
-        box.style.display = isKoko ? "block" : "none";
-        if (!isKoko) return;
-
-        pill.textContent = `${kokoComplaintsListData.length} شكوى`;
-        if (!kokoComplaintsListData.length) {
-          list.innerHTML = `<div class="log-meta">لا توجد شكاوى واردة لكوكو حتى الآن.</div>`;
-          return;
-        }
-        list.innerHTML = kokoComplaintsListData
-          .map((c) => `
-            <div class="koko-complaint-card">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <strong style="color:#fde047;">📣 ${escapeHtml(c.senderName || "مستخدم")}</strong>
-                <span class="log-meta">${escapeHtml(c.timeStr || "")}</span>
-              </div>
-              <div><strong>السبب:</strong> ${escapeHtml(c.reason || "")}</div>
-              <div style="color:#e2e8f0;white-space:pre-wrap;"><strong>البيانات:</strong> ${escapeHtml(c.details || "")}</div>
-              <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:4px;">
-                <button type="button" class="btn btn-sm btn-danger" data-del-complaint-key="${escapeHtml(c._fbKey || "")}">🗑️ حذف الشكوى</button>
-              </div>
-            </div>
-          `)
-          .join("");
-      }
-
-      document.getElementById("kokoComplaintsList")?.addEventListener("click", async (e) => {
-        const btn = e.target.closest("[data-del-complaint-key]");
-        if (!btn || !isAuthorizedChallengeHost()) return;
-        const key = btn.dataset.delComplaintKey || "";
-        if (!key) return;
-        kokoComplaintsListData = kokoComplaintsListData.filter((x) => x._fbKey !== key);
-        renderKokoComplaintsInbox();
-        const db = getOrInitDatabase();
-        if (db) {
-          await db.ref(`study_rooms/${currentRoom}/koko_complaints/${key}`).remove().catch(() => {});
-        } else {
-          await fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/koko_complaints/${encodeURIComponent(key)}`), { method: "DELETE" }).catch(() => {});
-        }
-        showToast("تم حذف الشكوى نهائياً");
-      });
-
-      function attachKokoComplaintsListener() {
-        const db = getOrInitDatabase();
-        if (!db || !isAuthorizedChallengeHost()) {
-          renderKokoComplaintsInbox();
-          return;
-        }
-        const ref = db.ref(`study_rooms/${currentRoom}/koko_complaints`);
-        ref.off();
-        ref.on("value", (snap) => {
-          const val = snap.val();
-          const arr = [];
-          if (val && typeof val === "object") {
-            for (const [k, item] of Object.entries(val)) {
-              if (item && typeof item === "object") {
-                arr.push({ ...item, _fbKey: k });
-              }
-            }
-          }
-          arr.sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
-          kokoComplaintsListData = arr;
-          try { localStorage.setItem(COMPLAINTS_CACHE_KEY, JSON.stringify(arr)); } catch (_) {}
-          renderKokoComplaintsInbox();
-        }, () => {});
-      }
-
-      // حذف نهائي لصور الإثبات من Firebase + REST + Cache المحلي بحيث لا ترجع بعد التحديث/الرستر
-      async function deleteProofPermanentlyEverywhere(proofKey) {
-        if (!proofKey) return;
-        markProofKeyAsDeletedPermanently(proofKey);
-        kokoTaskProofs = kokoTaskProofs.filter((p) => String(p._fbKey || p.id || "") !== String(proofKey));
-        try {
-          const listEl = document.getElementById("kokoTaskProofsList");
-          const pillEl = document.getElementById("kokoProofsCountPill");
-          if (pillEl) pillEl.textContent = `${kokoTaskProofs.length} صورة`;
-          if (listEl && !kokoTaskProofs.length) {
-            listEl.innerHTML = `<div class="log-meta">لا توجد صور إثبات مهام واردة حتى الآن.</div>`;
-          }
-        } catch (_) {}
-
-        const db = getOrInitDatabase();
-        const paths = [
-          `study_rooms/${currentRoom}/task_proofs/${proofKey}`,
-          `study_rooms/${currentRoom}/koko_task_proofs/${proofKey}`,
-          `study_rooms/${currentRoom}/proofs/${proofKey}`
-        ];
-        if (db) {
-          for (const p of paths) {
-            try { await db.ref(p).remove(); } catch (_) {}
-          }
-        }
-        for (const p of paths) {
-          try {
-            await fetch(buildRestUrl(p), { method: "DELETE" });
-          } catch (_) {}
-        }
-      }
-
-      document.getElementById("kokoTaskProofsList")?.addEventListener("click", async (e) => {
-        const delBtn = e.target.closest("[data-del-proof-key]");
-        if (!delBtn) return;
-        const key = delBtn.dataset.delProofKey || "";
-        if (!key) return;
-        await deleteProofPermanentlyEverywhere(key);
-        showToast("🗑️ تم حذف صورة الإثبات نهائياً ولن ترجع عند التحديث");
-      });
-
-      const _origAttachProofs = typeof attachKokoProofsListener === "function" ? attachKokoProofsListener : null;
-      attachKokoProofsListener = function () {
-        attachKokoComplaintsListener();
-        const db = getOrInitDatabase();
-        if (!db) return;
-        const deletedSet = getDeletedProofKeysSet();
-        const paths = [
-          `study_rooms/${currentRoom}/task_proofs`,
-          `study_rooms/${currentRoom}/koko_task_proofs`,
-          `study_rooms/${currentRoom}/proofs`
-        ];
-        const buckets = {};
-        const rebuild = () => {
-          const merged = [];
-          const seen = new Set();
-          for (const [bKey, mapObj] of Object.entries(buckets)) {
-            if (!mapObj || typeof mapObj !== "object") continue;
-            for (const [k, item] of Object.entries(mapObj)) {
-              if (!item || typeof item !== "object") continue;
-              const idKey = String(item.id || k);
-              if (deletedSet.has(k) || deletedSet.has(idKey) || seen.has(idKey)) continue;
-              seen.add(idKey);
-              merged.push({ ...item, _fbKey: k, _bucket: bKey });
-            }
-          }
-          merged.sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
-          kokoTaskProofs = merged;
-          const box = document.getElementById("kokoTaskProofsBox");
-          const list = document.getElementById("kokoTaskProofsList");
-          const pill = document.getElementById("kokoProofsCountPill");
-          const isKoko = isAuthorizedChallengeHost();
-          if (box) box.style.display = isKoko ? "block" : "none";
-          if (!isKoko || !list || !pill) return;
-          pill.textContent = `${merged.length} صورة`;
-          if (!merged.length) {
-            list.innerHTML = `<div class="log-meta">لا توجد صور إثبات مهام واردة حتى الآن.</div>`;
-            return;
-          }
-          list.innerHTML = merged.map((p) => {
-            const imgSrc = p.imageData || p.image || "";
-            const statusBadge = p.status === "approved"
-              ? `<span class="pill ok">✓ مقبولة</span>`
-              : p.status === "rejected"
-                ? `<span class="pill danger">✕ مرفوضة</span>`
-                : `<span class="pill warn">⏳ بانتظار المراجعة</span>`;
-            return `
-              <div class="koko-proof-card">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <strong>${escapeHtml(p.userName || "طالب")} — ${escapeHtml(p.taskTitle || "مهمة")}</strong>
-                  ${statusBadge}
-                </div>
-                ${imgSrc ? `<img src="${imgSrc}" alt="إثبات المهمة" data-zoom-proof-src="${encodeURIComponent(imgSrc)}" style="cursor:zoom-in;" />` : ""}
-                <div class="koko-proof-actions">
-                  <button type="button" class="btn btn-sm btn-good" data-koko-approve-key="${escapeHtml(p._fbKey)}">✓ موافقة</button>
-                  <button type="button" class="btn btn-sm btn-danger" data-koko-reject-key="${escapeHtml(p._fbKey)}">✕ رفض</button>
-                  <button type="button" class="btn btn-sm btn-danger" data-del-proof-key="${escapeHtml(p._fbKey)}">🗑️ حذف نهائي</button>
-                </div>
-              </div>
-            `;
-          }).join("");
-        };
-
-        paths.forEach((p) => {
-          const ref = db.ref(p);
-          ref.off();
-          ref.limitToLast(25).on("value", (snap) => {
-            buckets[p] = snap.val() || {};
-            rebuild();
-          }, () => {});
-        });
-      };
-
-      /* =====================================================================
-         19. ضبط إثباتات المهام لليوم التالي + الرد على الشكاوى ووصوله للعضو
-         ===================================================================== */
-      const PROOF_CACHE_KEY = "mozakra_koko_proofs_cache_v2_" + currentRoom;
       const MY_COMPLAINT_REPLIES_KEY = "mozakra_my_complaint_replies_v1_" + myUid;
       let myComplaintRepliesMap = {};
       let activeReplyComplaintKey = null;
@@ -8953,124 +8756,6 @@
           localStorage.setItem(MY_COMPLAINT_REPLIES_KEY, JSON.stringify(myComplaintRepliesMap));
         } catch (_) {}
       }
-
-      function saveProofsLocalCache(items) {
-        try {
-          const compact = (items || []).slice(0, 20).map((p) => ({
-            id: p.id,
-            _fbKey: p._fbKey,
-            _bucket: p._bucket,
-            taskId: p.taskId,
-            taskTitle: p.taskTitle,
-            userName: p.userName,
-            uid: p.uid,
-            status: p.status || "pending",
-            rejectReason: p.rejectReason || "",
-            ts: p.ts || Date.now(),
-            imageData: p.imageData || p.image || ""
-          }));
-          localStorage.setItem(PROOF_CACHE_KEY, JSON.stringify(compact));
-        } catch (_) {}
-      }
-
-      function loadProofsLocalCache() {
-        try {
-          const raw = localStorage.getItem(PROOF_CACHE_KEY);
-          const arr = raw ? JSON.parse(raw) : [];
-          return Array.isArray(arr) ? arr : [];
-        } catch (_) {
-          return [];
-        }
-      }
-
-      window.attachKokoProofsListener = function () {
-        const db = getOrInitDatabase();
-        if (!db) return;
-        const deletedSet = getDeletedProofKeysSet();
-        const paths = [
-          `study_rooms/${currentRoom}/task_proofs`,
-          `study_rooms/${currentRoom}/koko_task_proofs`,
-          `study_rooms/${currentRoom}/proofs`
-        ];
-        const buckets = {};
-        const cachedInitial = loadProofsLocalCache();
-
-        const rebuild = () => {
-          const merged = [];
-          const seen = new Set();
-          for (const [bKey, mapObj] of Object.entries(buckets)) {
-            if (!mapObj || typeof mapObj !== "object") continue;
-            for (const [k, item] of Object.entries(mapObj)) {
-              if (!item || typeof item !== "object") continue;
-              const idKey = String(item.id || k);
-              if (deletedSet.has(k) || deletedSet.has(idKey) || seen.has(idKey)) continue;
-              seen.add(idKey);
-              merged.push({ ...item, _fbKey: k, _bucket: bKey });
-            }
-          }
-          // دمج أي صور محفوظة محلياً لتفادي تعليقها أو اختفائها عند الانتقال لليوم التالي
-          for (const cp of cachedInitial) {
-            if (!cp || typeof cp !== "object") continue;
-            const idKey = String(cp.id || cp._fbKey || "");
-            if (!idKey || deletedSet.has(idKey) || seen.has(idKey)) continue;
-            seen.add(idKey);
-            merged.push(cp);
-          }
-
-          merged.sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
-          kokoTaskProofs = merged;
-          saveProofsLocalCache(merged);
-
-          const box = document.getElementById("kokoTaskProofsBox");
-          const list = document.getElementById("kokoTaskProofsList");
-          const pill = document.getElementById("kokoProofsCountPill");
-          const isKoko = isAuthorizedChallengeHost();
-          if (box) box.style.display = isKoko ? "block" : "none";
-          if (!isKoko || !list || !pill) return;
-          pill.textContent = `${merged.length} صورة`;
-          if (!merged.length) {
-            list.innerHTML = `<div class="log-meta">لا توجد صور إثبات مهام واردة حتى الآن.</div>`;
-            return;
-          }
-          list.innerHTML = merged.map((p) => {
-            const imgSrc = p.imageData || p.image || "";
-            const dateLbl = p.ts ? new Date(Number(p.ts)).toLocaleDateString("ar-EG", { day: "numeric", month: "short" }) : "";
-            const statusBadge = p.status === "approved"
-              ? `<span class="pill ok">✓ مقبولة</span>`
-              : p.status === "rejected"
-                ? `<span class="pill danger">✕ مرفوضة</span>`
-                : `<span class="pill warn">⏳ بانتظار المراجعة</span>`;
-            return `
-              <div class="koko-proof-card">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <strong>${escapeHtml(p.userName || "طالب")} — ${escapeHtml(p.taskTitle || "مهمة")} <span class="log-meta">(${escapeHtml(dateLbl)})</span></strong>
-                  ${statusBadge}
-                </div>
-                ${imgSrc ? `<img src="${imgSrc}" alt="إثبات المهمة" loading="eager" decoding="async" data-zoom-proof-src="${encodeURIComponent(imgSrc)}" style="cursor:zoom-in;" />` : `<div class="log-meta">جاري تحميل الصورة...</div>`}
-                <div class="koko-proof-actions">
-                  <button type="button" class="btn btn-sm btn-good" data-koko-approve-key="${escapeHtml(p._fbKey || p.id)}">✓ موافقة</button>
-                  <button type="button" class="btn btn-sm btn-danger" data-koko-reject-key="${escapeHtml(p._fbKey || p.id)}">✕ رفض</button>
-                  <button type="button" class="btn btn-sm btn-danger" data-del-proof-key="${escapeHtml(p._fbKey || p.id)}">🗑️ حذف نهائي</button>
-                </div>
-              </div>
-            `;
-          }).join("");
-        };
-
-        // عرض الكاش فوراً حتى لا تعلق الصور عند فتح الصفحة
-        rebuild();
-
-        paths.forEach((p) => {
-          const ref = db.ref(p);
-          ref.off();
-          ref.limitToLast(30).on("value", (snap) => {
-            buckets[p] = snap.val() || {};
-            rebuild();
-          }, () => {
-            rebuild();
-          });
-        });
-      };
 
       function renderMyComplaintRepliesInbox() {
         const box = document.getElementById("myComplaintRepliesBox");
@@ -9106,42 +8791,6 @@
         `).join("");
       }
 
-      async function syncMyComplaintRepliesFromCloud() {
-        try {
-          const resp = await fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/complaints`), { cache: "no-store" });
-          if (!resp.ok) return;
-          const data = await resp.json();
-          if (!data || typeof data !== "object") return;
-          const myNameNorm = String(state.profile?.name || "").trim().toLowerCase();
-          const myAcctNorm = getCurrentAuthUsername();
-          let changed = false;
-          for (const [k, c] of Object.entries(data)) {
-            if (!c || !c.replyText) continue;
-            const tName = String(c.userName || "").trim().toLowerCase();
-            const isMine = (c.uid && c.uid === myUid) || (myNameNorm && tName === myNameNorm) || (myAcctNorm && tName === myAcctNorm);
-            if (!isMine) continue;
-            const idKey = String(c.id || k);
-            const prev = myComplaintRepliesMap[idKey];
-            if (!prev || prev.replyText !== c.replyText || (Number(c.repliedAt || 0) > Number(prev.repliedAt || 0))) {
-              myComplaintRepliesMap[idKey] = {
-                id: idKey,
-                targetUid: c.uid || myUid,
-                targetName: c.userName || state.profile.name,
-                reason: c.reason || "شكوى",
-                replyText: c.replyText,
-                repliedAt: Number(c.repliedAt) || Date.now(),
-                repliedAtStr: c.repliedAtStr || new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" })
-              };
-              changed = true;
-            }
-          }
-          if (changed) {
-            saveMyComplaintRepliesCache();
-            renderMyComplaintRepliesInbox();
-          }
-        } catch (_) {}
-      }
-
       function renderKokoComplaintsInbox() {
         const box = document.getElementById("kokoComplaintsBox");
         const list = document.getElementById("kokoComplaintsList");
@@ -9157,6 +8806,8 @@
           return;
         }
 
+        const typing = document.activeElement && list.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";
+        if (typing) return;
         list.innerHTML = items.map((c) => {
           const cKey = String(c._fbKey || c.id || "");
           const isReplying = activeReplyComplaintKey === cKey;
@@ -9168,7 +8819,7 @@
           return `
             <div class="koko-complaint-card">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <strong>${escapeHtml(c.userName || "عضو")} — ${escapeHtml(c.reason || "شكوى")}</strong>
+                <strong>👤 ${escapeHtml(c.senderName || c.userName || "عضو")} — ${escapeHtml(c.reason || "شكوى")}</strong>
                 <span class="pill ${c.replyText ? "ok" : "warn"}">${c.replyText ? "تم الرد ✓" : "بانتظار الرد"}</span>
               </div>
               <div style="color:var(--text-main);">${escapeHtml(c.details || "")}</div>
@@ -9180,7 +8831,7 @@
               </div>
               ${isReplying ? `
                 <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;padding:8px;border-radius:10px;background:rgba(15,23,42,0.9);border:1px solid rgba(56,189,248,0.4);">
-                  <textarea class="input" rows="2" maxlength="500" data-koko-reply-input="${escapeHtml(cKey)}" placeholder="اكتب رد المشرف كوكو على الشكوى...">${escapeHtml(c.replyText || "")}</textarea>
+                  <textarea class="input" rows="2" maxlength="500" data-koko-reply-input="${escapeHtml(cKey)}" placeholder="اكتب رد المشرف كوكو على الشكوى...">${escapeHtml(replyDraft || c.replyText || "")}</textarea>
                   <div style="display:flex;gap:6px;justify-content:flex-end;">
                     <button type="button" class="btn btn-sm" data-koko-cancel-reply-key="${escapeHtml(cKey)}">إلغاء</button>
                     <button type="button" class="btn btn-sm btn-good" data-koko-send-reply-key="${escapeHtml(cKey)}">📤 إرسال الرد للعضو</button>
@@ -9197,6 +8848,7 @@
         const openBtn = e.target.closest("[data-koko-open-reply-key]");
         if (openBtn) {
           activeReplyComplaintKey = openBtn.dataset.kokoOpenReplyKey;
+          replyDraft = "";
           renderKokoComplaintsInbox();
           return;
         }
@@ -9215,6 +8867,7 @@
             showToast("اكتب نص الرد أولاً");
             return;
           }
+          document.activeElement?.blur();
           const targetComplaint = kokoComplaintsListData.find((x) => String(x._fbKey || x.id) === cKey);
           const nowTs = Date.now();
           const nowStr = new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
@@ -9232,9 +8885,9 @@
           const db = getOrInitDatabase();
           const fbKey = targetComplaint?._fbKey || cKey;
           if (db) {
-            await db.ref(`study_rooms/${currentRoom}/complaints/${fbKey}`).update(patchPayload).catch(() => {});
+            await db.ref(`study_rooms/${currentRoom}/koko_complaints/${fbKey}`).update(patchPayload).catch(() => {});
           } else {
-            await fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/complaints/${encodeURIComponent(fbKey)}`), {
+            await fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/koko_complaints/${encodeURIComponent(fbKey)}`), {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(patchPayload)
@@ -9253,8 +8906,8 @@
           kokoComplaintsListData = kokoComplaintsListData.filter((x) => String(x._fbKey || x.id) !== cKey);
           renderKokoComplaintsInbox();
           const db = getOrInitDatabase();
-          if (db) await db.ref(`study_rooms/${currentRoom}/complaints/${fbKey}`).remove().catch(() => {});
-          else await fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/complaints/${encodeURIComponent(fbKey)}`), { method: "DELETE" }).catch(() => {});
+          if (db) await db.ref(`study_rooms/${currentRoom}/koko_complaints/${fbKey}`).remove().catch(() => {});
+          else await fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/koko_complaints/${encodeURIComponent(fbKey)}`), { method: "DELETE" }).catch(() => {});
           showToast("تم حذف الشكوى");
         }
       });
@@ -9262,6 +8915,7 @@
       const _origRenderAll = renderAll;
       renderAll = function () {
         _origRenderAll();
+        renderKokoTaskProofs();
         renderKokoComplaintsInbox();
         renderMyComplaintRepliesInbox();
       };

@@ -2480,7 +2480,11 @@
         return dbUserStateRef;
       }
 
+      function cloudSyncedKey() { return "mz_synced_" + currentRoom + "_" + getAccountSyncKey(); }
+
       function writeMyCloudUserState(force = false) {
+        // لا نرفع بيانات هذا الجهاز قبل قراءة نسخة الحساب من السحابة
+        if (getAccountSyncKey() && !localStorage.getItem(cloudSyncedKey())) return;
         if (!force && isPageClosing) return;
         const mutTs = Math.max(Number(state.lastModifiedAt) || 0, Number(localMutationTs) || 0, Date.now());
         state.lastModifiedAt = mutTs;
@@ -2500,11 +2504,7 @@
         if (useKeepalive) {
           try {
             const bodyStr = JSON.stringify(payload);
-            if (navigator.sendBeacon) {
-              navigator.sendBeacon(urlAcct, new Blob([bodyStr], { type: "application/json" }));
-            } else {
-              fetch(urlAcct, { method: "PUT", headers: { "Content-Type": "application/json" }, body: bodyStr, keepalive: true }).catch(() => {});
-            }
+            fetch(urlAcct, { method: "PUT", headers: { "Content-Type": "application/json" }, body: bodyStr, keepalive: true }).catch(() => {});
           } catch (_) {}
         }
         const targetRef = getAccountStateRef(dbRoomRef);
@@ -2524,6 +2524,8 @@
 
       function hydrateFromCloudUserState(cloudSnap) {
         if (!cloudSnap || typeof cloudSnap !== "object") return;
+        const firstSync = Boolean(getAccountSyncKey()) && !localStorage.getItem(cloudSyncedKey());
+        if (getAccountSyncKey()) localStorage.setItem(cloudSyncedKey(), "1");
         const cloudEpoch = Number(cloudSnap.resetEpoch) || 0;
         const localEpoch = Math.max(Number(state.resetEpoch) || 0, getResetEpochMarker());
         if (localEpoch > 0 && cloudEpoch < localEpoch) {
@@ -2535,6 +2537,18 @@
         const cloudAdminVer = Number(cloudSnap.adminAdjustVersion) || 0;
         if (localAdminVer > 0 && cloudAdminVer < localAdminVer) {
           cloudUserStateHydrated = true;
+          writeMyCloudUserState(true);
+          return;
+        }
+
+        if (firstSync) {
+          const localSide = scoreUserSnapshot(state) <= 25 ? { ...state, lastModifiedAt: 0 } : state;
+          state = mergeSnapshotsPreservingBest(cloudSnap, localSide, defaultState());
+          state.lastModifiedAt = localMutationTs = Date.now();
+          cloudUserStateHydrated = true;
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          localStorage.setItem(LAST_GOOD_STATE_PREFIX + myUid, JSON.stringify(state));
+          renderAll();
           writeMyCloudUserState(true);
           return;
         }
@@ -3754,6 +3768,7 @@
       }
 
       function handleIncomingSprintState(incomingSprint) {
+        claimSprintIfWasPresent(incomingSprint);
         if (shouldIgnoreStaleRemoteSprint(incomingSprint)) {
           return;
         }
@@ -4554,6 +4569,7 @@
           if (partObj) {
             localStorage.setItem(SPRINT_PARTICIPATION_KEY, JSON.stringify(partObj));
           } else {
+                if (getAccountSyncKey()) localStorage.setItem(cloudSyncedKey(), "1");
             localStorage.removeItem(SPRINT_PARTICIPATION_KEY);
           }
         } catch (_) {}
@@ -5036,6 +5052,31 @@
         }, 1000);
       }
 
+      const SEEN_KEY = "mz_seen_times";
+      const PRESENCE_GRACE_MS = 15 * 60 * 1000;
+      function readSeen() {
+        try { return JSON.parse(localStorage.getItem(SEEN_KEY) || "[]"); } catch (_) { return []; }
+      }
+      function markSeen() {
+        try { localStorage.setItem(SEEN_KEY, JSON.stringify([...readSeen(), serverNow()].slice(-600))); } catch (_) {}
+      }
+      // هل كان التطبيق مفتوحاً قبل بداية التحدي بقليل؟
+      function wasPresentAtStart(sp) {
+        const start = Number(sp?.startedAt) || 0;
+        return start > 0 && readSeen().some((t) => t >= start - PRESENCE_GRACE_MS && t <= start + 15000);
+      }
+      function claimSprintIfWasPresent(sp) {
+        if (!sp?.id || soloPriorityMode || sp.status === "cancelled" || sp.status === "failed") return;
+        if (hasAlreadyRewardedSprint(sp.id) || getPendingSprints()[sp.id] || !wasPresentAtStart(sp)) return;
+        const part = { sprintId: sp.id, joinedAt: Number(sp.startedAt), joinedLate: false };
+        setPendingSprint(sp.id, { ...part, room: currentRoom, snap: { ...sp } });
+        putSprintRecord(sp.id, `/members/${myUid}`, true);
+        putSprintRecord(sp.id, "/sprint", sp);
+      }
+      markSeen();
+      setInterval(() => { if (document.visibilityState === "visible") markSeen(); }, 30000);
+      document.addEventListener("visibilitychange", markSeen);
+
       function engageSharedSprintForMe(sprintObj, showNotify = true) {
         if (!sprintObj || sprintObj.status !== "active") return;
         if (soloPriorityMode) return;
@@ -5047,6 +5088,12 @@
         const nowMs = serverNow();
         const sprintStartMs = Number(sprintObj.startedAt) || nowMs;
         const isLate = (nowMs - sprintStartMs) > 15000;
+        const saved = getPendingSprints()[sprintObj.id];
+        if (saved) currentSprintParticipation = saved; // لا نعيد تسجيل وقت الدخول بعد إعادة الفتح
+        else if (wasPresentAtStart(sprintObj)) {
+          saveSprintParticipation({ sprintId: sprintObj.id, joinedAt: sprintStartMs, joinedRemainingSecs: Math.floor((Number(sprintObj.endAt) - sprintStartMs) / 1000), joinedLate: false });
+        }
+
         if (!currentSprintParticipation || currentSprintParticipation.sprintId !== sprintObj.id) {
           saveSprintParticipation({
             sprintId: sprintObj.id,

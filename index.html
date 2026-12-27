@@ -4540,6 +4540,15 @@
       }
 
       function saveSprintParticipation(partObj) {
+        if (partObj) {
+          const id = partObj.sprintId;
+          const snap = activeSprint?.id === id ? { ...activeSprint } : null;
+          setPendingSprint(id, { ...partObj, room: currentRoom, snap });
+          putSprintRecord(id, `/members/${myUid}`, true);
+          if (snap) putSprintRecord(id, "/sprint", snap);
+        } else if (currentSprintParticipation) {
+          setPendingSprint(currentSprintParticipation.sprintId, null);
+        }
         currentSprintParticipation = partObj || null;
         try {
           if (partObj) {
@@ -4628,7 +4637,70 @@
         flipSecsEl.textContent = s;
       }
 
-      function awardSharedSprintCompletionToMe(sprintObj) {
+      const PENDING_SPRINTS_KEY = "mz_pending_sprints";
+      const awardingSprints = new Set();
+      function getPendingSprints() {
+        try { return JSON.parse(localStorage.getItem(PENDING_SPRINTS_KEY) || "{}") || {}; } catch (_) { return {}; }
+      }
+      function setPendingSprint(id, val) {
+        const all = getPendingSprints();
+        if (val) all[id] = val; else delete all[id];
+        try { localStorage.setItem(PENDING_SPRINTS_KEY, JSON.stringify(all)); } catch (_) {}
+      }
+      function sprintRecordUrl(id, sub = "", room = currentRoom) {
+        return buildRestUrl(`study_rooms/${encodeURIComponent(room)}/sprint_results/${encodeURIComponent(id)}${sub}`);
+      }
+      function putSprintRecord(id, sub, value, room) {
+        fetch(sprintRecordUrl(id, sub, room), { method: "PUT", body: JSON.stringify(value) }).catch(() => {});
+      }
+      async function awardSharedSprintCompletionToMe(sprintObj) {
+        const id = sprintObj?.id;
+        if (!id || awardingSprints.has(id) || hasAlreadyRewardedSprint(id)) return;
+        awardingSprints.add(id);
+        try {
+          const part = currentSprintParticipation?.sprintId === id ? currentSprintParticipation : getPendingSprints()[id];
+          if (!part) return;
+          let rec = null;
+          try { rec = await (await fetch(sprintRecordUrl(id, "", part.room))).json(); } catch (_) {}
+          if (rec?.rewarded?.[myUid]) { markSprintAsRewarded(id); setPendingSprint(id, null); return; }
+          const keep = currentSprintParticipation;
+          currentSprintParticipation = part;
+          grantSprintReward({ ...sprintObj, memberCount: Object.keys(rec?.members || {}).length });
+          currentSprintParticipation = keep?.sprintId === id ? null : keep;
+          if (hasAlreadyRewardedSprint(id)) {
+            putSprintRecord(id, `/rewarded/${myUid}`, true, part.room);
+            setPendingSprint(id, null);
+          }
+        } finally {
+          awardingSprints.delete(id);
+        }
+      }
+      // تسوية أي تحدي شاركت فيه وانتهى والشاشة مطفية
+      async function settlePendingSprints() {
+        if (dbRoomRef && !cloudUserStateHydrated) return;
+        for (const [id, part] of Object.entries(getPendingSprints())) {
+          if (hasAlreadyRewardedSprint(id) || part.room !== currentRoom) continue;
+          let sp = activeSprint?.id === id ? activeSprint : null;
+          if (!sp) {
+            try {
+              const res = await fetch(sprintRecordUrl(id));
+              if (!res.ok) continue;
+              sp = (await res.json())?.sprint;
+            } catch (_) { continue; }
+          }
+          sp = sp || part.snap;
+          if (!sp) continue;
+          if (sp.status === "cancelled" || sp.status === "failed") { setPendingSprint(id, null); continue; }
+          const ended = sp.status === "completed" || (sp.status === "active" && Number(sp.endAt) > 0 && serverNow() >= Number(sp.endAt));
+          if (ended) await awardSharedSprintCompletionToMe(sp);
+        }
+      }
+      setInterval(settlePendingSprints, 15000);
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") setTimeout(settlePendingSprints, 1500);
+      });
+
+      function grantSprintReward(sprintObj) {
         if (!sprintObj || !sprintObj.id || hasAlreadyRewardedSprint(sprintObj.id)) return;
 
         if (soloPriorityMode) {
@@ -4646,7 +4718,7 @@
         const fullSprintMins = Math.max(1, Math.min(240, Number(sprintObj.durationMins) || 60));
         const sprintStartedAt = Number(sprintObj.startedAt) || Date.now();
         const sprintEndAt = Number(sprintObj.endAt) || Number(sprintObj.finishedAt) || Date.now();
-        const effectiveFinishAt = Math.min(Date.now(), sprintEndAt);
+        const effectiveFinishAt = Math.min(serverNow(), sprintEndAt);
         const joinedAtMs = Number(participation.joinedAt) || sprintStartedAt;
 
         // حتى لو انطفأ الهاتف أو خرج المستخدم للمذاكرة في تطبيق آخر، تُحتسب نقاط التحدي كاملاً للمشارك المسجل
@@ -4701,7 +4773,8 @@
         // مكافأة الفريق المشترك إذا حققت الغرفة هدف الدقائق
         const teamStats = computeSprintTeamStats(sprintObj);
         let teamBonusAwarded = 0;
-        if (teamStats.goalMins > 0 && teamStats.totalMins >= teamStats.goalMins) {
+        const teamMins = sprintObj.memberCount ? sprintObj.memberCount * fullSprintMins : teamStats.totalMins;
+        if (teamStats.goalMins > 0 && teamMins >= teamStats.goalMins) {
           teamBonusAwarded = 10;
           addPointsSafely(teamBonusAwarded);
           recordEarnedPoints(teamBonusAwarded, "بونص هدف الغرفة المشترك في التحدي", "sprint_team", { xp: 10 });
@@ -4798,7 +4871,7 @@
         soloPriorityMode = false;
         syncSoloPriorityUI();
 
-        const nowMs = Date.now();
+        const nowMs = serverNow();
         const sprintStartMs = Number(activeSprint.startedAt) || nowMs;
         const isLate = (nowMs - sprintStartMs) > 15000;
         if (!currentSprintParticipation || currentSprintParticipation.sprintId !== activeSprint.id) {
@@ -4915,6 +4988,7 @@
                 actionSeq: (Number(activeSprint.actionSeq) || 0) + 1
               };
               activeSprint = winObj;
+              putSprintRecord(winObj.id, "/sprint", winObj);
               renderSprintBanner();
 
               const finalizeBroadcast = (committed) => {
@@ -4970,7 +5044,7 @@
         if (remSecs <= 0) return;
         lastAutoStartedSprintId = sprintObj.id;
 
-        const nowMs = Date.now();
+        const nowMs = serverNow();
         const sprintStartMs = Number(sprintObj.startedAt) || nowMs;
         const isLate = (nowMs - sprintStartMs) > 15000;
         if (!currentSprintParticipation || currentSprintParticipation.sprintId !== sprintObj.id) {
@@ -5131,6 +5205,7 @@
       });
 
       function writeSprintToFirebase(sprintObj) {
+        if (sprintObj?.id) putSprintRecord(sprintObj.id, "/sprint", sprintObj);
         if (!canControlGroupChallengeNow()) {
           showToast("🔒 المشرف متصل حالياً — لا يمكن فتح التحدي الجماعي إلا عند إغلاقه");
           return;
@@ -6294,7 +6369,7 @@
                 <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
                   ${deltaPtsLabel ? `<span class="pill ${isPlus ? "ok" : "danger"}">${deltaPtsLabel}</span>` : ""}
                   ${deltaMinsLabel ? `<span class="pill ${isPlus ? "ok" : "danger"}">${deltaMinsLabel}</span>` : ""}
-                  ${isAdmin ? `<button type="button" class="btn btn-sm btn-danger" data-del-room-pt-key="${escapeHtml(fbKey)}" data-del-room-pt-id="${escapeHtml(itemId)}" title="حذف هذا السجل (للمشرف فقط)">✕</button>` : ""}
+                  ${isAdmin ? `<button type="button" class="btn btn-sm btn-danger" data-del-room-pt-key="${escapeHtml(fbKey)}" data-del-room-pt-id="${escapeHtml(itemId)}" title="يحذف السطر بس والنقاط تفضل">حذف من السجل</button><button type="button" class="btn btn-sm btn-danger" data-del-all="1" data-del-room-pt-key="${escapeHtml(fbKey)}" data-del-room-pt-id="${escapeHtml(itemId)}" title="يحذف من كل مكان ويخصم النقاط">حذف + خصم النقاط</button>` : ""}
                 </div>
               </div>
             `;
@@ -6316,13 +6391,11 @@
         roomPointsLogs = roomPointsLogs.filter((x) => {
           if (targetItem.id && x.id === targetItem.id) return false;
           if (targetItem._fbKey && x._fbKey === targetItem._fbKey) return false;
-          if (x.uid === targetUid && x.reason === delReason && (Number(x.delta) || 0) === delPts) return false;
-          return true;
+                    return true;
         });
         roomDeductionsLogs = roomDeductionsLogs.filter((x) => {
           if (targetItem.id && x.id === targetItem.id) return false;
-          if (x.uid === targetUid && x.reason === delReason) return false;
-          return true;
+                    return true;
         });
         try {
           localStorage.setItem(POINTS_LOG_FALLBACK_PREFIX + currentRoom, JSON.stringify(roomPointsLogs));
@@ -6356,14 +6429,6 @@
               updatedAt: nowTs
             }).catch(() => {});
           }
-          if (dbRoomRef) {
-            dbRoomRef.child("user_states").child(targetUid).update({
-              points: nextPts,
-              adminAdjustVersion: nextVer,
-              lastModifiedAt: nowTs,
-              updatedAt: nowTs
-            }).catch(() => {});
-          }
         }
 
         // إرسال أمر حذف شامل للجهاز الآخر لحذف الإنجاز ونقاطه وساعاته من كل مكان عنده
@@ -6377,15 +6442,7 @@
           issuedBy: myUid,
           issuedAt: Date.now()
         };
-        if (dbRoomRef && typeof dbRoomRef.child === "function") {
-          dbRoomRef.child("admin_adjustments").child(targetUid).set(delCmd).catch(() => {});
-        } else {
-          fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/admin_adjustments/${encodeURIComponent(targetUid)}`), {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(delCmd)
-          }).catch(() => {});
-        }
+        queueAdminCmd(targetUid, delCmd);
       }
 
       document.getElementById("roomPointsLogList")?.addEventListener("click", (e) => {
@@ -6398,6 +6455,9 @@
         const fbKey = btn.dataset.delRoomPtKey || "";
         const itemId = btn.dataset.delRoomPtId || "";
         const matchedItem = roomPointsLogs.find((x) => (fbKey && x._fbKey === fbKey) || (itemId && x.id === itemId)) || null;
+
+        const everywhere = btn.dataset.delAll === "1";
+        if (!window.confirm(everywhere ? "حذف الإنجاز من كل مكان وخصم نقاطه ووقته؟" : "حذف السطر من السجل فقط؟ النقاط هتفضل زي ما هي.")) return;
 
         // حذف فوري من السجل الشفاف المحلي
         roomPointsLogs = roomPointsLogs.filter((x) => {
@@ -6418,28 +6478,27 @@
             fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/points_log/${encodeURIComponent(fbKey)}`), { method: "DELETE" }).catch(() => {});
           }
         }
-        if (dbPointsLogRef) {
-          dbPointsLogRef.once("value", (snap) => {
-            const val = snap.val();
-            if (!val || typeof val !== "object") return;
-            for (const [k, v] of Object.entries(val)) {
-              if (!v) continue;
-              const matchById = itemId && v.id === itemId;
-              const matchBySameItem = matchedItem && v.uid === matchedItem.uid && v.reason === matchedItem.reason && (Number(v.delta) || 0) === (Number(matchedItem.delta) || 0);
-              if (matchById || matchBySameItem) {
-                dbPointsLogRef.child(k).remove().catch(() => {});
-              }
-            }
+        if (!everywhere) {
+          showToast("🗑️ اتحذف من السجل بس، والنقاط زي ما هي");
+          return;
+        }
+        if (!matchedItem?.uid) {
+          showToast("⚠️ تعذر تحديد صاحب السجل، لم تُخصم نقاط");
+          return;
+        }
+        if (matchedItem.uid === myUid) {
+          applyIncomingAdminCommand({
+            cmdId: "del_item_" + Date.now(),
+            action: "delete_item_everywhere",
+            reason: String(matchedItem.reason || ""),
+            deltaPoints: Math.max(0, Number(matchedItem.delta) || 0),
+            deltaMinutes: Math.max(0, Number(matchedItem.minutesDelta) || 0)
           });
-        }
-
-        if (matchedItem && matchedItem.uid && matchedItem.uid !== myUid) {
-          propagateRemoteItemDeletion(matchedItem);
-          renderLeaderboardAndHonor();
-          showToast(`🗑️ تم حذف الإنجاز ونقاطه من عند ${matchedItem.userName || "العضو"} ومن كل مكان في السجل`);
         } else {
-          showToast("🗑️ تم حذف الإنجاز من السجل الشفاف");
+          propagateRemoteItemDeletion(matchedItem);
         }
+        renderLeaderboardAndHonor();
+        showToast(`🗑️ تم حذف الإنجاز ونقاطه من ${matchedItem.userName || "العضو"}`);
       });
 
       const roomPointsSearchInput = document.getElementById("roomPointsSearchInput");
@@ -7164,6 +7223,44 @@
         } catch (_) {}
       }
 
+      // كل أمر من المشرف بيتخزن لوحده عشان الأوامر متمسحش بعضها لو العضو أوفلاين
+      function adminQueueUrl(uid, cmdId = "") {
+        return buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/admin_queue/${encodeURIComponent(uid)}${cmdId ? "/" + encodeURIComponent(cmdId) : ""}`);
+      }
+      async function queueAdminCmd(uid, cmd) {
+        try {
+          const res = await fetch(adminQueueUrl(uid, cmd.cmdId), { method: "PUT", body: JSON.stringify(cmd) });
+          if (res.ok) return;
+        } catch (_) {}
+        if (dbRoomRef && typeof dbRoomRef.child === "function") {
+          dbRoomRef.child("admin_adjustments").child(uid).set(cmd).catch(() => {});
+        } else {
+          showToast("⚠️ لم يصل أمر المشرف، تأكد من الإنترنت وحاول تاني");
+        }
+      }
+      let drainingAdminQueue = false;
+      async function drainAdminQueue() {
+        if (dbRoomRef && !cloudUserStateHydrated) return;
+        if (drainingAdminQueue || !currentRoom || !myUid) return;
+        drainingAdminQueue = true;
+        try {
+          const res = await fetch(adminQueueUrl(myUid));
+          const all = res.ok ? await res.json() : null;
+          const cmds = Object.values(all || {}).sort((a, b) => (a.issuedAt || 0) - (b.issuedAt || 0));
+          for (const cmd of cmds) {
+            if (!cmd?.cmdId) continue;
+            applyIncomingAdminCommand(cmd);
+            await fetch(adminQueueUrl(myUid, cmd.cmdId), { method: "DELETE" });
+          }
+        } catch (_) {} finally {
+          drainingAdminQueue = false;
+        }
+      }
+      setInterval(drainAdminQueue, 10000);
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") drainAdminQueue();
+      });
+
       const _inFlightAdminCmds = new Set();
       function applyIncomingAdminCommand(cmd) {
         if (!cmd || !cmd.cmdId) return;
@@ -7193,9 +7290,14 @@
           const reasonDel = String(cmd.reason || "");
           const itemIdDel = String(cmd.itemId || "");
 
-          state.achievements = (state.achievements || []).filter((a) => !(itemIdDel && a.id === itemIdDel) && !(reasonDel && a.title === reasonDel));
-          state.earnedPointsLog = (state.earnedPointsLog || []).filter((p) => !(itemIdDel && p.id === itemIdDel) && !(reasonDel && p.reason === reasonDel));
-          state.lecturesAchievementsLog = (state.lecturesAchievementsLog || []).filter((l) => !(itemIdDel && l.id === itemIdDel) && !(reasonDel && String(l.title || "").includes(reasonDel)));
+          const dropOne = (list, test) => {
+            const arr = list || [];
+            const i = arr.findIndex(test);
+            return i < 0 ? arr : arr.filter((_, k) => k !== i);
+          };
+          state.achievements = dropOne(state.achievements, (a) => a.title === reasonDel);
+          state.earnedPointsLog = dropOne(state.earnedPointsLog, (p) => p.reason === reasonDel);
+          state.lecturesAchievementsLog = dropOne(state.lecturesAchievementsLog, (l) => reasonDel && String(l.title || "").startsWith(reasonDel));
 
           if (dPtsDel > 0) addPointsSafely(-dPtsDel);
           if (dMinsDel > 0) deductStudyMinutesSafely(dMinsDel, todayISO());
@@ -7329,6 +7431,7 @@
           }
           if (dbRoomRef) {
             dbRoomRef.child("admin_adjustments").child(targetUid).remove().catch(() => {});
+            fetch(adminQueueUrl(targetUid), { method: "DELETE" }).catch(() => {});
           }
           pushRoomEvent(`🗑️ قام المشرف بحذف العضو (${targetName}) من الغرفة.`, "admin");
           renderLeaderboardAndHonor();
@@ -7496,15 +7599,7 @@
           issuedBy: myUid,
           issuedAt: nowMs
         };
-        if (dbRoomRef && typeof dbRoomRef.child === "function") {
-          dbRoomRef.child("admin_adjustments").child(targetUid).set(cmdPayload).catch(() => {});
-        } else {
-          fetch(buildRestUrl(`study_rooms/${encodeURIComponent(currentRoom)}/admin_adjustments/${encodeURIComponent(targetUid)}`), {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(cmdPayload)
-          }).catch(() => {});
-        }
+        queueAdminCmd(targetUid, cmdPayload);
 
         if (document.getElementById("adminDeductPointsInput")) document.getElementById("adminDeductPointsInput").value = "";
         if (document.getElementById("adminDeductMinsInput")) document.getElementById("adminDeductMinsInput").value = "";
@@ -8758,36 +8853,6 @@
         showToast(sent ? "📣 تم إرسال شكواك إلى حساب المشرف كوكو فقط" : "تعذر إرسال الشكوى حالياً — حاول مرة أخرى");
       });
 
-      function renderKokoComplaintsInbox() {
-        const box = document.getElementById("kokoComplaintsBox");
-        const list = document.getElementById("kokoComplaintsList");
-        const pill = document.getElementById("kokoComplaintsCountPill");
-        if (!box || !list || !pill) return;
-        const isKoko = isAuthorizedChallengeHost();
-        box.style.display = isKoko ? "block" : "none";
-        if (!isKoko) return;
-
-        pill.textContent = `${kokoComplaintsListData.length} شكوى`;
-        if (!kokoComplaintsListData.length) {
-          list.innerHTML = `<div class="log-meta">لا توجد شكاوى واردة لكوكو حتى الآن.</div>`;
-          return;
-        }
-        list.innerHTML = kokoComplaintsListData
-          .map((c) => `
-            <div class="koko-complaint-card">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <strong style="color:#fde047;">📣 ${escapeHtml(c.senderName || "مستخدم")}</strong>
-                <span class="log-meta">${escapeHtml(c.timeStr || "")}</span>
-              </div>
-              <div><strong>السبب:</strong> ${escapeHtml(c.reason || "")}</div>
-              <div style="color:#e2e8f0;white-space:pre-wrap;"><strong>البيانات:</strong> ${escapeHtml(c.details || "")}</div>
-              <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:4px;">
-                <button type="button" class="btn btn-sm btn-danger" data-del-complaint-key="${escapeHtml(c._fbKey || "")}">🗑️ حذف الشكوى</button>
-              </div>
-            </div>
-          `)
-          .join("");
-      }
 
       document.getElementById("kokoComplaintsList")?.addEventListener("click", async (e) => {
         const btn = e.target.closest("[data-del-complaint-key]");

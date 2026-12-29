@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0b1021" />
+  <meta name="theme-color" content="#eef5fe" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="مذاكرة" />
@@ -1041,6 +1041,42 @@
       }
     }
   </style>
+
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap">
+<style>
+:root{--navy:#0c2a5b;--blue:#2272d3;--grad:linear-gradient(135deg,#0c2a5b,#2272d3);--bg-0:#f8fafc;--bg-1:#f8fafc;--glass:#fff;--glass-strong:#fff;--border:#e2e8f3;--border-glow:#2272d3;
+--text-main:#14223d;--text-muted:#5d6c87;--accent:#2272d3;--accent-2:#0c2a5b;--good:#0f8a43;--warn:#a96100;--danger:#d12f4c}
+body{font-family:Tajawal,Tahoma,sans-serif;background:#f8fafc;padding-right:66px}
+.card,.auth-gate-card,.cheer-overlay-card,[class$="-modal-card"]{background:#fff;color:var(--text-main);box-shadow:0 10px 30px -14px rgba(12,42,91,.25)}
+.card{border-radius:24px;overflow:hidden}
+.topbar{background:#eef5fe;border:0}
+.card>.card-title-row:first-child{margin:-18px -18px 16px;padding:16px 18px;background:var(--grad);color:#fff}
+.card-title{font-size:1.15rem;font-weight:800}
+.ic{width:36px;height:36px;flex:none;padding:7px;border-radius:12px;background:var(--grad);color:#fff;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.card>.card-title-row:first-child .ic{background:rgba(255,255,255,.18)}
+.card>.card-title-row:first-child .pill{background:#fff;color:var(--navy);border:0}
+.user-box,.input,.weather-city-select,.guide-panel,.guide-item,.ambient-box,.xp-bar-wrap,.goals-bars-box,.badge-chip,.stat-tile,.week-bars,.log-item,.subject-card,.chunk-box,.chunk-btn,.item-row,.room-bar,.room-feed,.points-feed-box,.points-log-row,.honor-tile,.leader-row,.mini-box,.recap-card,.koko-inbox-box,.koko-proof-card,.koko-complaint-card,.ambience-bar,.beacon-tower,.win-wall-box,.win-card-item,.sprint-team-goal-bar,.sprint-summary-card,.sprint-summary-row,.auth-tabs,[style*="rgba(6"],[style*="rgba(15"]{background:#f1f6fd!important;color:var(--text-main)}
+[style*="#fde047"],.pill.gold,.cheer-overlay-title,.boost-reward-tag,.btn-school{color:#8a5a00!important}
+[style*="#e2e8f0"]{color:var(--text-main)!important}
+.btn{background:#e8f1fd;color:var(--navy);border-color:transparent;border-radius:14px;transition:transform .15s,box-shadow .2s}
+.btn:hover:not(:disabled){background:#dbe9fc;transform:translateY(-2px);box-shadow:0 8px 16px -8px rgba(34,114,211,.6)}
+.btn-primary,.solo-toggle-btn.active{background:var(--grad)!important;color:#fff!important}
+.btn-good{background:#e6f8ee}.btn-warn,.btn-school{background:#fff3d6}.btn-danger{background:#fdebee}
+.flip-card{background:var(--grad);border:0;box-shadow:0 14px 24px -12px rgba(12,42,91,.6)}
+.flip-num{color:#fff}
+.xp-fill{background:linear-gradient(90deg,#0c2a5b,#2272d3,#62b0ea,#2272d3);background-size:200% 100%;animation:flow 2s linear infinite}
+@keyframes flow{to{background-position:-200% 0}}
+.brand-mark{background:var(--grad);color:#fff;border-radius:50%;animation:float 3s ease-in-out infinite}
+@keyframes float{50%{transform:translateY(-5px)}}
+.in{animation:rise .6s ease both}
+@keyframes rise{from{opacity:0;transform:translateY(34px) scale(.97)}}
+.dock{position:fixed;right:8px;top:50%;transform:translateY(-50%);z-index:100;display:flex;flex-direction:column;gap:8px;width:56px;padding:12px 5px;background:#0a0214;border-radius:22px;box-shadow:0 12px 30px rgba(10,2,20,.35)}
+.dock button{display:flex;flex-direction:column;align-items:center;border:0;background:none;color:#fff;font:700 .62rem Tajawal,Tahoma;padding:8px 0;border-radius:12px;cursor:pointer;transition:background .25s,transform .25s}
+.dock button.on{background:#2272d3;transform:scale(1.1)}
+.dock svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+@media(max-width:600px){body{padding-right:58px}.dock{right:4px;width:50px}.container{padding:8px}.input,.weather-city-select{font-size:16px}.flip-card{width:84px;height:100px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
 </head>
 <body>
   
@@ -9756,5 +9792,41 @@ ${JSON.stringify({ question: job.q, answer: job.a })}
       }, 25000);
     })();
   </script>
+
+<script>
+/* شكل بس: أيقونات وشريط تنقل */
+(function(){
+var P={'⏱':['<circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 2h6"/>','#ffd966','المؤقت'],
+'🏅':['<circle cx="12" cy="15" r="6"/><path d="M8.5 10 5 3h5l2 5 2-5h5l-3.5 7"/>','#ffb86b','مستواك'],
+'🏆':['<path d="M7 4h10v5a5 5 0 0 1-10 0zM7 6H3c0 3 2 5 4 5M17 6h4c0 3-2 5-4 5M12 14v4M8 21h8"/>','#ff9fb2','التنافس'],
+'✅':['<rect x="4" y="4" width="16" height="17" rx="3"/><path d="m8 13 3 3 5-6M9 2h6v4H9z"/>','#98e6a8','المهام'],
+'📚':['<path d="M12 6C9 3 5 4 3 5v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-2-1-6-2-9 1zv14"/>','#9fd4ff','المواد'],
+'📖':['<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.500 2.300c-1 .5-1 1-1 2M12 17h.01"/>','#d6c2ff','الدليل']};
+function svg(d){return '<svg viewBox="0 0 24 24" aria-hidden="true">'+d+'</svg>'}
+var dock=document.createElement('nav');dock.className='dock';
+document.querySelectorAll('.card-title').forEach(function(h){
+ var n=h.firstChild;if(!n||n.nodeType!==3)return;
+ var t=n.textContent.trimStart();
+ Object.keys(P).forEach(function(k){
+  if(t.indexOf(k)!==0)return;
+  n.textContent=t.slice(k.length).replace(/^\uFE0F/,'');
+  h.insertAdjacentHTML('afterbegin',svg(P[k][0]).replace('<svg','<svg class="ic"'));
+  h.style.setProperty('--c',P[k][1]);
+  var sec=h.closest('main section.card');if(!sec)return;
+  var b=document.createElement('button');b.type='button';b.innerHTML=svg(P[k][0])+P[k][2];
+  b.onclick=function(){sec.scrollIntoView({behavior:'smooth'})};
+  dock.appendChild(b);
+ });
+});
+document.body.appendChild(dock);
+if(window.IntersectionObserver){
+ var secs=[].slice.call(document.querySelectorAll('main section.card'));
+ var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})});
+ secs.forEach(function(c){io.observe(c)});
+ var spy=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting)[].forEach.call(dock.children,function(b,i){b.classList.toggle('on',secs[i]===e.target)})})},{rootMargin:'-40% 0px -55% 0px'});
+ secs.forEach(function(c){spy.observe(c)});
+}
+})();
+</script>
 </body>
 </html>

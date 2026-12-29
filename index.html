@@ -1763,6 +1763,8 @@
       </div>
       <div id="taskProofDesc" class="log-meta">يجب التقاط صورة حية أو رفع صورة أنك تذاكر الآن لإتمام المهمة؛ تُرسل الصورة لكوكو وتنتظر موافقته أو رفضه قبل اعتماد المهمة.</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><input id="taskProofCameraInput" class="input" type="file" accept="image/*" capture="environment" style="flex:1;min-width:180px;" required /><input id="taskProofGalleryInput" type="file" accept="image/*" style="display:none;" /><button type="button" id="taskProofGalleryBtn" class="btn btn-sm">🖼️ من الهاتف</button></div>
+      <div class="log-meta">✍️ اكتب كود اليوم <strong id="taskProofDayCode" style="font-size:1.3rem;color:var(--accent);"></strong> على ورقة وخليها ظاهرة في الصورة</div>
+      <input id="taskProofNote" class="input" type="text" maxlength="150" placeholder="ذاكرت إيه؟ (اختياري)" />
       <img id="taskProofPreview" class="proof-preview-img" alt="معاينة صورة المذاكرة" />
       <button type="submit" id="taskProofSubmitBtn" class="btn btn-primary">📤 إرسال الصورة لكوكو وانتظار الموافقة</button>
     </form>
@@ -1776,6 +1778,7 @@
         <button type="button" id="kokoRejectCancelBtn" class="btn btn-sm">إلغاء</button>
       </div>
       <div id="kokoRejectDesc" class="log-meta">اكتب سبب الرفض ليظهر للطالب مع رفض المهمة وخصم النقاط.</div>
+      <div id="kokoReasonChips" style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="btn btn-sm" data-reason="الصورة مش واضحة">الصورة مش واضحة</button><button type="button" class="btn btn-sm" data-reason="الكود مش ظاهر أو غلط">الكود مش ظاهر أو غلط</button><button type="button" class="btn btn-sm" data-reason="الصورة متكررة">الصورة متكررة</button><button type="button" class="btn btn-sm" data-reason="المهمة ما خلصتش">المهمة ما خلصتش</button><button type="button" class="btn btn-sm" data-reason="الصورة ملهاش علاقة بالمهمة">الصورة ملهاش علاقة بالمهمة</button></div>
       <textarea id="kokoRejectReasonInput" class="input" rows="3" maxlength="200" placeholder="مثلاً: الصورة غير واضحة أو المهمة لم تكتمل..." required></textarea>
       <button type="submit" class="btn btn-danger">✕ تأكيد الرفض وإرسال السبب</button>
     </form>
@@ -6694,6 +6697,7 @@
                   <span class="${t.done ? "done-text" : ""}">${escapeHtml(t.title)}</span>
                   ${statusBadge}
                 </label>
+                ${taskTimerHtml(t, isPending)}
                 <button type="button" class="btn btn-sm btn-danger" data-task-del="${escapeHtml(t.id)}">✕</button>
                 ${rejectReasonNote}
               </div>
@@ -6733,7 +6737,16 @@
       });
 
       document.getElementById("taskList").addEventListener("click", (e) => {
-        const delBtn = e.target.closest("[data-task-del]");
+        const startBtn = e.target.closest("[data-task-start]");
+          if (startBtn) {
+            const starts = readJson(TASK_STARTS_KEY, {});
+            starts[startBtn.dataset.taskStart] = Date.now();
+            localStorage.setItem(TASK_STARTS_KEY, JSON.stringify(starts));
+            renderTasksAndSpacedReviews();
+            showToast("▶️ بدأ وقت المهمة");
+            return;
+          }
+          const delBtn = e.target.closest("[data-task-del]");
         if (delBtn) {
           const delId = delBtn.dataset.taskDel;
           capturePreEditSnapshot("قبل حذف مهمة");
@@ -8380,12 +8393,54 @@
         return list[0] || null;
       }
 
+      const TASK_STARTS_KEY = "mozakra_task_starts_v1_" + myUid;
+      const SENT_HASHES_KEY = "mozakra_sent_proof_hashes_v1_" + myUid;
+      function readJson(key, fallback) {
+        try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch (_) { return fallback; }
+      }
+      function hashText(text) {
+        let h = 2166136261;
+        for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+        return (h >>> 0).toString(36) + "_" + text.length;
+      }
+      function rememberHash(h) {
+        try { localStorage.setItem(SENT_HASHES_KEY, JSON.stringify([...readJson(SENT_HASHES_KEY, []), h].slice(-300))); } catch (_) {}
+      }
+      function dayCodeFor(uid) {
+        return String(1000 + (parseInt(hashText(uid + todayISO()), 36) % 9000));
+      }
+      function taskTimerHtml(t, isPending) {
+        if (t.done || isPending || isAuthorizedChallengeHost()) return "";
+        const at = Number(readJson(TASK_STARTS_KEY, {})[t.id]);
+        return at
+          ? `<span class="pill">⏱ بدأت ${new Date(at).toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" })}</span>`
+          : `<button type="button" class="btn btn-sm" data-task-start="${escapeHtml(t.id)}">▶️ ابدأ</button>`;
+      }
+      async function patchProof(item, patch) {
+        const path = `study_rooms/${encodeURIComponent(currentRoom)}/${item._path || "task_proofs"}/${item._fbKey || item.id}`;
+        try {
+          const db = getOrInitDatabase();
+          if (db) await db.ref(path).update(patch);
+          else {
+            const r = await fetch(buildRestUrl(path), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+            if (!r.ok) throw new Error("HTTP " + r.status);
+          }
+          return true;
+        } catch (_) {
+          showToast("⚠️ ما اتبعتش، جرّب تاني");
+          return false;
+        }
+      }
+
       function renderPendingProofWaitBox() {
         const box = document.getElementById("pendingProofWaitBox");
         if (!box) return;
+        const oldInput = box.querySelector("#proofAnswerInput");
+        const typed = oldInput ? oldInput.value : "";
+        const hadFocus = oldInput && document.activeElement === oldInput;
         const items = Object.values(myProofReviews || {}).filter((p) => p && p.uid === myUid);
         items.sort((a, b) => (Number(b.updatedAt || b.ts) || 0) - (Number(a.updatedAt || a.ts) || 0));
-        const latestPending = items.find((p) => p.status === "pending");
+        const latestPending = items.find((p) => p.status === "pending" && p.question && !p.answer) || items.find((p) => p.status === "pending");
         const latestRejected = items.find((p) => p.status === "rejected" && !p.seenBySender);
 
         if (latestPending) {
@@ -8396,6 +8451,8 @@
                 <span class="pill warn">قيد المراجعة</span>
               </div>
               <div class="log-meta">المهمة: <strong>${escapeHtml(latestPending.taskTitle || "")}</strong> • وقت الإرسال: ${escapeHtml(latestPending.timeStr || "")}</div>
+              ${latestPending.question ? `<div style="font-weight:700;">❓ سؤال كوكو: ${escapeHtml(latestPending.question)}</div>
+              ${latestPending.answer ? `<div class="log-meta">ردك: ${escapeHtml(latestPending.answer)}</div>` : `<input id="proofAnswerInput" class="input" maxlength="200" placeholder="اكتب ردك" /><button type="button" class="btn btn-sm btn-primary" id="proofAnswerBtn">إرسال الرد</button>`}` : ""}
             </div>
           `;
         } else if (latestRejected) {
@@ -8416,6 +8473,21 @@
           });
         } else {
           box.innerHTML = "";
+        }
+        const answerInput = box.querySelector("#proofAnswerInput");
+        if (answerInput) {
+          answerInput.value = typed;
+          if (hadFocus) answerInput.focus();
+          box.querySelector("#proofAnswerBtn").addEventListener("click", async () => {
+            const answer = answerInput.value.trim();
+            if (!answer) return;
+            if (await patchProof(latestPending, { answer })) {
+              latestPending.answer = answer;
+              answerInput.value = "";
+              renderPendingProofWaitBox();
+              showToast("✅ اتبعت ردك لكوكو");
+            }
+          });
         }
       }
 
@@ -8469,6 +8541,8 @@
         if (!task) return;
         pendingProofTaskId = taskId;
         pendingProofDataUrl = "";
+        document.getElementById("taskProofDayCode").textContent = dayCodeFor(myUid);
+        document.getElementById("taskProofNote").value = "";
         const modal = document.getElementById("taskProofModal");
         const desc = document.getElementById("taskProofDesc");
         const inp = document.getElementById("taskProofCameraInput");
@@ -8545,7 +8619,13 @@
         const nowTs = Date.now();
         const timeStr = new Date(nowTs).toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
         const proofId = "prf_" + nowTs + "_" + Math.random().toString(36).slice(2, 6);
+        const imgHash = hashText(pendingProofDataUrl);
+        const startedAt = Number(readJson(TASK_STARTS_KEY, {})[task.id]) || 0;
         const proofPayload = {
+          dayCode: dayCodeFor(myUid),
+          note: document.getElementById("taskProofNote").value.trim(),
+          duplicate: readJson(SENT_HASHES_KEY, []).includes(imgHash),
+          spentMin: startedAt ? Math.max(0, Math.round((nowTs - startedAt) / 60000)) : -1,
           id: proofId,
           recipient: "koko",
           uid: myUid,
@@ -8576,6 +8656,7 @@
           saveMyProofReviewsCache();
           const failProof = () => { delete myProofReviews[proofId]; saveMyProofReviewsCache(); renderTasksAndSpacedReviews(); renderPendingProofWaitBox(); };
           newRef.set(proofPayload).then(() => {
+              rememberHash(imgHash);
             showToast("✅ تم إرسال الصورة لكوكو — في انتظار موافقته أو رفضه");
           }).catch((err) => {
             failProof(); setFirebaseWriteErrorBadge(err);
@@ -8588,6 +8669,7 @@
             body: JSON.stringify(proofPayload)
           }).then((resp) => {
             if (!resp.ok) throw new Error("HTTP " + resp.status);
+            rememberHash(imgHash);
             showToast("✅ تم إرسال الصورة لكوكو — في انتظار موافقته أو رفضه");
           }).catch(() => {
             delete myProofReviews[proofId]; saveMyProofReviewsCache(); renderTasksAndSpacedReviews(); renderPendingProofWaitBox();
@@ -9405,6 +9487,11 @@
           }
           applyProofDecisionToSender(p);
         });
+        all.forEach((p) => {
+          if (p.uid !== myUid || (p.status && p.status !== "pending")) return;
+          myProofReviews[p._fbKey] = { ...(myProofReviews[p._fbKey] || { id: p.id, uid: p.uid, taskId: p.taskId, taskTitle: p.taskTitle, timeStr: p.timeStr, ts: p.ts, status: "pending" }), question: p.question || "", answer: p.answer || "", _fbKey: p._fbKey, _path: p._path };
+        });
+        saveMyProofReviewsCache();
         kokoTaskProofs = all.filter((p) => !p.status || p.status === "pending").sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
         renderKokoTaskProofs();
         renderPendingProofWaitBox();
@@ -9418,16 +9505,25 @@
         if (box) box.style.display = isKoko ? "block" : "none";
         if (!isKoko || !list) return;
         if (pill) pill.textContent = `${kokoTaskProofs.length} صورة`;
+        const drafts = {};
+        list.querySelectorAll("[data-ask-input]").forEach((i) => { drafts[i.dataset.askInput] = i.value; });
         list.innerHTML = kokoTaskProofs.length ? kokoTaskProofs.map((p) => {
           const src = p.imageDataUrl || p.imageData || p.image || "";
           const date = p.ts ? new Date(Number(p.ts)).toLocaleString("ar-EG", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
           return `<div class="koko-proof-card">
             <strong>👤 ${escapeHtml(p.studentName || p.userName || "طالب")} — ${escapeHtml(p.taskTitle || "مهمة")}</strong>
             <div class="log-meta">${escapeHtml(date)}</div>
+            ${p.dayCode ? `<div>🔢 الكود المطلوب في الصورة: <strong style="font-size:1.15rem;">${escapeHtml(p.dayCode)}</strong></div>` : ""}
+            ${p.duplicate ? `<div style="color:#fda4af;font-weight:700;">⚠️ نفس الصورة دي اتبعتت قبل كده</div>` : ""}
+            ${p.dayCode ? `<div class="log-meta">⏱ ${Number(p.spentMin) >= 0 ? `عدى ${Number(p.spentMin)} دقيقة من البدء للإرسال` : "ما ضغطش ابدأ"}</div>` : ""}
+            ${p.note ? `<div>📝 ذاكرت: ${escapeHtml(p.note)}</div>` : ""}
+            ${p.question ? `<div>❓ ${escapeHtml(p.question)}<br>💬 ${p.answer ? escapeHtml(p.answer) : "مستني الرد"}</div>` : ""}
             ${src ? `<img src="${escapeHtml(src)}" alt="إثبات المهمة" data-zoom-proof-src="${encodeURIComponent(src)}" style="cursor:zoom-in;" />` : `<div class="log-meta">لا توجد صورة في هذا الطلب</div>`}
             <div class="koko-proof-actions">
               <button type="button" class="btn btn-sm btn-good" data-koko-approve="${escapeHtml(p._fbKey)}">✓ موافقة</button>
               <button type="button" class="btn btn-sm btn-danger" data-koko-reject="${escapeHtml(p._fbKey)}">✕ رفض</button>
+              <input class="input" maxlength="200" placeholder="سؤال للطالب" data-ask-input="${escapeHtml(p._fbKey)}" value="${escapeHtml(drafts[p._fbKey] || "")}" />
+              <button type="button" class="btn btn-sm btn-warn" data-koko-ask="${escapeHtml(p._fbKey)}">❓ اسأل</button>
             </div>
           </div>`;
         }).join("") : `<div class="log-meta">لا توجد صور بانتظار المراجعة.</div>`;
@@ -9475,6 +9571,25 @@
           proofPollTimer = setInterval(poll, 20000);
         }
       };
+
+      document.getElementById("kokoReasonChips")?.addEventListener("click", (e) => {
+        const chip = e.target.closest("[data-reason]");
+        if (chip) document.getElementById("kokoRejectReasonInput").value = chip.dataset.reason;
+      });
+      document.getElementById("kokoTaskProofsList")?.addEventListener("click", async (e) => {
+        const btn = e.target.closest("[data-koko-ask]");
+        if (!btn || !isAuthorizedChallengeHost()) return;
+        const item = kokoTaskProofs.find((x) => x._fbKey === btn.dataset.kokoAsk);
+        const input = btn.previousElementSibling;
+        const question = input.value.trim();
+        if (!item || !question) return;
+        if (await patchProof(item, { question, answer: "" })) {
+          input.value = "";
+          Object.assign(item, { question, answer: "" });
+          renderKokoTaskProofs();
+          showToast("❓ اتبعت السؤال، والصورة مستنية قرارك");
+        }
+      });
 
       const _origRenderAll = renderAll;
       renderAll = function () {

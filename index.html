@@ -1730,6 +1730,7 @@ body{font-family:Tajawal,Tahoma,sans-serif;background:#000;padding-right:94px}
           <form id="taskForm" class="form-row">
             <input id="taskTitleInput" class="input" type="text" placeholder="أضف مهمة مذاكرة..." required />
             <input id="taskPages" class="input" type="number" min="1" max="1000" step="1" placeholder="عدد الصفح" aria-label="عدد الصفح" style="max-width:110px;" />
+            <input id="taskPointsInput" class="input" type="number" min="1" max="1000" step="1" placeholder="النقاط (15)" aria-label="نقاط المهمة" style="max-width:120px;display:none;" />
             <button type="submit" class="btn btn-primary btn-sm">إضافة</button>
           </form>
 
@@ -2092,8 +2093,9 @@ body{font-family:Tajawal,Tahoma,sans-serif;background:#000;padding-right:94px}
           cleaned.push({
             id,
             title,
-            done: Boolean(item.done)
-          });
+              done: Boolean(item.done),
+              ...(Number(item.pts) >= 1 ? { pts: Math.min(1000, Math.round(Number(item.pts))) } : {})
+            });
         }
         return cleaned;
       }
@@ -6739,6 +6741,8 @@ body{font-family:Tajawal,Tahoma,sans-serif;background:#000;padding-right:94px}
 
       function renderTasksAndSpacedReviews() {
         const taskList = document.getElementById("taskList");
+        const isHost = isAuthorizedChallengeHost();
+        document.getElementById("taskPointsInput").style.display = isHost ? "" : "none";
         if (!state.tasks.length) {
           taskList.innerHTML = `<div class="log-meta">لا توجد مهام حالياً.</div>`;
         } else {
@@ -6764,7 +6768,8 @@ body{font-family:Tajawal,Tahoma,sans-serif;background:#000;padding-right:94px}
                   <span class="${t.done ? "done-text" : ""}">${escapeHtml(t.title)}</span>
                   ${statusBadge}
                 </label>
-                ${taskTimerHtml(t, isPending)}
+              ${taskTimerHtml(t, isPending)}
+              ${isHost ? `<input type="number" class="input" min="1" max="1000" step="1" value="${Number(t.pts) || 15}" data-task-pts="${escapeHtml(t.id)}" aria-label="نقاط المهمة" title="نقاط المهمة" style="max-width:80px;" ${t.done ? "disabled" : ""} />` : ""}
                 <button type="button" class="btn btn-sm btn-danger" data-task-del="${escapeHtml(t.id)}">✕</button>
                 ${rejectReasonNote}
               </div>
@@ -6800,9 +6805,24 @@ body{font-family:Tajawal,Tahoma,sans-serif;background:#000;padding-right:94px}
         if (!title) return;
         const pages = parseInt(document.getElementById("taskPages").value, 10);
         const fullTitle = pages > 0 ? `${title} [${pages} صفحة]` : title;
-        state.tasks.unshift({ id: "t_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5), title: fullTitle, done: false });
+        const customPts = Math.round(Number(document.getElementById("taskPointsInput").value));
+        const ptsPart = isAuthorizedChallengeHost() && customPts >= 1 ? { pts: Math.min(1000, customPts) } : {};
+        state.tasks.unshift({ id: "t_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5), title: fullTitle, done: false, ...ptsPart });
         e.target.reset();
         saveAndSync();
+      });
+
+      document.getElementById("taskList").addEventListener("change", (e) => {
+        const input = e.target.closest("[data-task-pts]");
+        if (!input || !isAuthorizedChallengeHost()) return;
+        const t = state.tasks.find((x) => x.id === input.dataset.taskPts);
+        if (!t || t.done) return;
+        const value = Math.round(Number(input.value));
+        if (!(value >= 1)) { input.value = Number(t.pts) || 15; return; }
+        t.pts = Math.min(1000, value);
+        input.value = t.pts;
+        saveAndSync();
+        showToast(`نقاط المهمة بقت ${t.pts}`);
       });
 
       document.getElementById("taskList").addEventListener("click", (e) => {
@@ -6831,16 +6851,17 @@ body{font-family:Tajawal,Tahoma,sans-serif;background:#000;padding-right:94px}
           if (cb.checked && !t.done) {
             if (isAuthorizedChallengeHost()) {
               t.done = true;
-              addPointsSafely(15);
+              const taskPts = Number(t.pts) || 15;
+              addPointsSafely(taskPts);
               addXpSafely(20);
-              const groupId = logAchievement(`إتمام مهمة: ${t.title}`, "task", 15, 0, "Live", 20);
-              recordEarnedPoints(15, `إتمام مهمة: ${t.title}`, "task", { groupId, xp: 20 });
-              recordLectureOrAchievement(`مهمة: ${t.title} (+15 نقطة)`, "achievement", "مهمة", { groupId, points: 15, xp: 20 });
-              publishPointsChange(15, `إتمام مهمة: ${t.title}`, state.points, 0);
+              const groupId = logAchievement(`إتمام مهمة: ${t.title}`, "task", taskPts, 0, "Live", 20);
+              recordEarnedPoints(taskPts, `إتمام مهمة: ${t.title}`, "task", { groupId, xp: 20 });
+              recordLectureOrAchievement(`مهمة: ${t.title} (+${taskPts} نقطة)`, "achievement", "مهمة", { groupId, points: taskPts, xp: 20 });
+              publishPointsChange(taskPts, `إتمام مهمة: ${t.title}`, state.points, 0);
               scheduleSpacedReview(t.title, "مهمة مكتملة");
               playCheerSound("focus");
               saveAndSync();
-              showToast(`تم إنجاز المهمة! (+15 نقطة)`);
+              showToast(`تم إنجاز المهمة! (+${taskPts} نقطة)`);
               return;
             }
             cb.checked = false;
@@ -8750,13 +8771,14 @@ ${JSON.stringify({ question: job.q, answer: job.a })}
           const t = (state.tasks || []).find((x) => x.id === taskId);
           if (t && !t.done) {
             t.done = true;
-            addPointsSafely(15);
+              const taskPts = Number(t.pts) || 15;
+            addPointsSafely(taskPts);
             addXpSafely(20);
-            const groupId = logAchievement(`إتمام مهمة: ${t.title}`, "task", 15, 0, "Live", 20);
-            recordEarnedPoints(15, `إتمام مهمة: ${t.title}`, "task", { groupId, xp: 20 });
-            publishPointsChange(15, `إتمام مهمة: ${t.title}`, state.points, 0);
+            const groupId = logAchievement(`إتمام مهمة: ${t.title}`, "task", taskPts, 0, "Live", 20);
+            recordEarnedPoints(taskPts, `إتمام مهمة: ${t.title}`, "task", { groupId, xp: 20 });
+            publishPointsChange(taskPts, `إتمام مهمة: ${t.title}`, state.points, 0);
             saveAndSync();
-            showToast(`تم إنجاز المهمة! (+15 نقطة)`);
+            showToast(`تم إنجاز المهمة! (+${taskPts} نقطة)`);
           }
           return;
         }
